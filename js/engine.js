@@ -93,17 +93,16 @@ function createGame({ cfg, seed, playerSpecs }) {
       capacityBonus: 0, foundedSettlement: false, hasLanded: false,
       starvingRound: null, firstVoyageDone: false, royalChurchCredit: false,
       covenants: {}, seizedByRegion: {}, controlFirsts: {}, firstRegionPending: new Set(),
-      endowedThisRound: 0, pendingVoyage: null, firstVoyageRound: null, // stage-2 instrumentation
+      endowedThisRound: 0, pendingVoyages: [], firstVoyageRound: null, // stage-2 instrumentation
     };
-    for (let k = 0; k < cfg.start.marketRowSize; k++) drawCard(game, p);
+    // Market pool (playtest tweak): the player's whole pool is dealt face-up
+    // at setup and never refills — buying a card leaves an empty slot.
+    while (p.row.length < cfg.start.marketPoolSize && p.deck.length) p.row.push(p.deck.pop());
     game.players.push(p);
     game.ledger.initial += p.home;
     game.convertedAdherents[i] = {};
   });
   return game;
-}
-function drawCard(game, p) {
-  if (p.deck.length && p.row.length < game.cfg.start.marketRowSize) p.row.push(p.deck.pop());
 }
 function regionUnlocked(game, regionId) {
   return game.regionsInPlay.includes(regionId) &&
@@ -226,7 +225,9 @@ const costs = {
     return Math.max(1, c - discountFor(p, 'recruit'));
   },
   passagePerPerson(cfg, p) {
-    if (p.charter === 'compact') return 0; // v2.1 delta: Compact passage free
+    // Compact pays standard passage like everyone else (Ben ruling
+    // 2026-11-22: the Compact does not touch passage at all — its identity
+    // is no bonus and no obligations).
     return cfg.passage.costPerPerson;
   },
   passageTotal(cfg, p, n) {
@@ -311,8 +312,8 @@ function* phaseActions(game) {
         else bucket.america++;
       }
       if (intent.action === 'voyage') {
-        if (p.pendingVoyage) { game.stats.fizzles++; continue; } // one Voyage per round
-        p.pendingVoyage = intent; spent++; continue;
+        if (p.pendingVoyages.length >= 2) { game.stats.fizzles++; continue; } // at most two sailings per round (playtest tweak)
+        p.pendingVoyages.push(intent); spent++; continue;
       }
       spent++;
       usage[intent.action] = (usage[intent.action] || 0) + 1;
@@ -363,7 +364,7 @@ function* executeAction(game, p, intent, useNum) {
       p.money -= c;
       p.row.splice(intent.rowIndex | 0, 1);
       p.tableau.push(card);
-      drawCard(game, p);
+      // No refill: the market pool only shrinks (playtest tweak).
       return true;
     }
     case 'build': return yield* execBuild(game, p, intent);
@@ -434,12 +435,19 @@ function* execBuild(game, p, intent) {
 function execTrade(game, p, intent, second) {
   const cfg = game.cfg;
   if (intent.mode === 'endow') {
-    const rate = flags(p).endowBetter ? cfg.actions.dutchEndowRate : cfg.actions.endowRate;
-    const room = cfg.actions.endowCapPerRound - p.endowedThisRound;
-    if (room <= 0) return false;
-    const gain = Math.min(room, Math.floor((intent.amount || 0) / rate));
-    if (gain <= 0 || p.money < gain * rate) return false;
-    p.money -= gain * rate; p.influence += gain; p.endowedThisRound += gain;
+    // Escalating endowment (playtest tweak): no per-round cap, but each
+    // Endow action buys exactly ONE Influence point, and the k-th point
+    // endowed this round costs base + step*(k-1) — £4, £6, £8… at the
+    // standard rate (Dutch £3, £5, £7…). The escalation resets each round
+    // (endowedThisRound is zeroed when the next round's plans are
+    // collected). Endowing several times costs several action uses — the
+    // marker is the brake. The half-effect doubling rule leaves the gain
+    // at 1 (conversions floor at 1). `amount` is the money the player
+    // offers; the action fizzles if it doesn't cover the current price.
+    const base = flags(p).endowBetter ? cfg.actions.dutchEndowRate : cfg.actions.endowRate;
+    const cost = base + cfg.actions.endowStep * p.endowedThisRound;
+    if ((intent.amount || 0) < cost || p.money < cost) return false;
+    p.money -= cost; p.influence += 1; p.endowedThisRound += 1;
     return true;
   }
   if (intent.mode === 'native') {
@@ -596,55 +604,60 @@ function moveOnePerson(game, p, from, to) {
 // crossing capacity is a per-player number.
 function* phaseVoyages(game) {
   for (const p of playerOrder(game)) {
-    const intent = p.pendingVoyage;
-    p.pendingVoyage = null;
-    if (!intent) continue;
+    const intents = p.pendingVoyages || [];
+    p.pendingVoyages = [];
+    if (!intents.length) continue;
     if (!p.charter) {
       const ch = yield* decide(game, p, 'charter', {});
       signCharter(game, p, ch);
     }
-    let n = Math.min(intent.people | 0, crossingCapacity(game, p), p.home);
-    if (n <= 0) { game.stats.fizzles++; continue; }
-    // Validate the landing BEFORE charging passage (v2.1: if the target was
-    // taken earlier this Voyage phase, land elsewhere in the region or the
-    // people simply stay Home and no passage is paid).
-    let targetId = intent.target;
-    let t = game.territories[targetId];
-    const taken = t && ((t.settlement && t.settlement.owner !== p.id) || (t.camp && t.camp.owner !== p.id));
-    if (!t || !regionUnlocked(game, t.region) || taken ||
-        (!t.settlement && !t.camp && !D.TERRITORIES[targetId].traits.includes('landing'))) {
-      const region = t ? t.region : null;
-      const alt = region ? D.REGION_TERRITORIES[region].find(id => {
-        const x = game.territories[id];
-        return !x.settlement && !x.camp && D.TERRITORIES[id].traits.includes('landing');
-      }) : null;
-      if (!alt) continue; // stay Home, nothing charged
-      targetId = alt; t = game.territories[targetId];
-    }
-    if (p.money < costs.passageTotal(game.cfg, p, n)) { // shrink load to what's affordable
-      while (n > 0 && costs.passageTotal(game.cfg, p, n) > p.money) n--;
-      if (n <= 0) { game.stats.fizzles++; continue; }
-    }
-    p.money -= costs.passageTotal(game.cfg, p, n);
-    p.home -= n;
-    if (t.settlement && t.settlement.owner === p.id) {
-      for (let i = 0; i < n; i++) t.settlement.residents.push({ faith: p.churchId, drafted: false });
-    } else if (t.camp && t.camp.owner === p.id) {
-      t.camp.people += n; t.camp.arrivedRound = game.round;
-    } else {
-      t.camp = { owner: p.id, people: n, guests: [], arrivedRound: game.round };
-    }
-    // MIXED SHIPS: minority-faith settlers come ashore with the crossing —
-    // see registerArrivals() for the shared rule (Voyages and the packet
-    // boat both feed it).
-    registerArrivals(game, p, n, t);
-    p.hasLanded = true;
-    if (p.starvingRound === null) p.starvingRound = game.round; // first Winter after landing is the Starving Time
-    if (p.firstVoyageRound === null) p.firstVoyageRound = game.round; // instrumentation
-    p.firstVoyageDone = true;
-    logLine(game, ptag(p) + ' landed ' + n + ' people at ' + D.TERRITORIES[targetId].name + '.');
-    game.stats.voyages++;
+    // Up to two sailings per round (playtest tweak): each is a separate
+    // crossing — full passage cost, full capacity, no half-effect rule.
+    for (const intent of intents) sailOnce(game, p, intent);
   }
+}
+function sailOnce(game, p, intent) {
+  let n = Math.min(intent.people | 0, crossingCapacity(game, p), p.home);
+  if (n <= 0) { game.stats.fizzles++; return; }
+  // Validate the landing BEFORE charging passage (v2.1: if the target was
+  // taken earlier this Voyage phase, land elsewhere in the region or the
+  // people simply stay Home and no passage is paid).
+  let targetId = intent.target;
+  let t = game.territories[targetId];
+  const taken = t && ((t.settlement && t.settlement.owner !== p.id) || (t.camp && t.camp.owner !== p.id));
+  if (!t || !regionUnlocked(game, t.region) || taken ||
+      (!t.settlement && !t.camp && !D.TERRITORIES[targetId].traits.includes('landing'))) {
+    const region = t ? t.region : null;
+    const alt = region ? D.REGION_TERRITORIES[region].find(id => {
+      const x = game.territories[id];
+      return !x.settlement && !x.camp && D.TERRITORIES[id].traits.includes('landing');
+    }) : null;
+    if (!alt) return; // stay Home, nothing charged
+    targetId = alt; t = game.territories[targetId];
+  }
+  if (p.money < costs.passageTotal(game.cfg, p, n)) { // shrink load to what's affordable
+    while (n > 0 && costs.passageTotal(game.cfg, p, n) > p.money) n--;
+    if (n <= 0) { game.stats.fizzles++; return; }
+  }
+  p.money -= costs.passageTotal(game.cfg, p, n);
+  p.home -= n;
+  if (t.settlement && t.settlement.owner === p.id) {
+    for (let i = 0; i < n; i++) t.settlement.residents.push({ faith: p.churchId, drafted: false });
+  } else if (t.camp && t.camp.owner === p.id) {
+    t.camp.people += n; t.camp.arrivedRound = game.round;
+  } else {
+    t.camp = { owner: p.id, people: n, guests: [], arrivedRound: game.round };
+  }
+  // MIXED SHIPS: minority-faith settlers come ashore with the crossing —
+  // see registerArrivals() for the shared rule (Voyages and the packet
+  // boat both feed it).
+  registerArrivals(game, p, n, t);
+  p.hasLanded = true;
+  if (p.starvingRound === null) p.starvingRound = game.round; // first Winter after landing is the Starving Time
+  if (p.firstVoyageRound === null) p.firstVoyageRound = game.round; // instrumentation
+  p.firstVoyageDone = true;
+  logLine(game, ptag(p) + ' landed ' + n + ' people at ' + D.TERRITORIES[targetId].name + '.');
+  game.stats.voyages++;
 }
 
 // MIXED SHIPS (dissenter creation): for every full `passage.minorityPerFull`
@@ -728,9 +741,14 @@ function phaseHarvest(game) {
 
 // ============================================================ PHASE 4: winter
 function* phaseWinter(game) {
+  // PRESENTATION-ONLY: Winter report anchors — the UI slices this round's
+  // log lines and diffs settlement pressure across the pressure step.
+  game.winterReport = { round: game.round, logStart: game.log.length, pressureBefore: {}, pressureAfter: {} };
+  for (const t of Object.values(game.territories)) if (t.settlement && t.settlement.owner !== 'neutral') game.winterReport.pressureBefore[t.id] = t.settlement.pressure;
   winterObligations(game);
   winterFeeding(game);
   yield* winterPressure(game);
+  for (const t of Object.values(game.territories)) if (t.settlement && t.settlement.owner !== 'neutral') game.winterReport.pressureAfter[t.id] = t.settlement.pressure;
   winterConversions(game);
   yield* winterExodusDraft(game);
   winterRevivalOrFounding(game);
@@ -738,6 +756,7 @@ function* phaseWinter(game) {
   winterBanking(game);
   winterAbandonment(game);
   if (game.round === 4 || game.round === 11) yield* eraBreak(game); // breaks before rounds 5 and 12
+  game.winterReport.logEnd = game.log.length;
 }
 
 function winterObligations(game) {
@@ -867,6 +886,7 @@ function* winterPressure(game) {
       if (flags(p).control3Pressure && s.control === 3) gain += 1;                  // Anglican friction
       gain += Math.max(0, (p.seizedByRegion[t.region] || 0) - 1);                   // Seize friction (standing rule)
       if (staffed(game, s, 'church')) gain -= 1;
+      if (p.charter === 'compact') gain -= 1;                                       // Compact bend (Ben ruling 2026-11-22): self-governing congregations chafe less — 1 less pressure gained, floored at 0 below
       gain = Math.max(0, gain);
       if (era === 3 && s.control === 3) gain *= 2;                                  // New Lights
       s.pressure += gain;
