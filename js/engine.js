@@ -222,6 +222,7 @@ function crossingCapacity(game, p) {
 const costs = {
   recruitPerPerson(cfg, p) {
     let c = cfg.actions.recruitCostPerPerson + (flags(p).recruitCostly ? cfg.actions.dutchRecruitExtra : 0);
+    if (p.charter === 'compact' && cfg.compact && cfg.compact.recruitDiscount) c -= cfg.compact.recruitDiscount; // Compact candidate lever (config)
     return Math.max(1, c - discountFor(p, 'recruit'));
   },
   passagePerPerson(cfg, p) {
@@ -232,6 +233,7 @@ const costs = {
   },
   passageTotal(cfg, p, n) {
     let free = 0;
+    if (p.charter === 'compact' && cfg.compact && cfg.compact.freePassage) free = n; // DIAGNOSTIC ONLY (pre-ruling behavior; never a ship candidate — Ben ruled passage out)
     if (flags(p).freePassage) free += cfg.passage.separatistFreePassage; // Separatists: +2 free passage
     if (p.charter === 'company' && !p.firstVoyageDone) free = n;          // Company: first Voyage free
     const paying = Math.max(0, n - free);
@@ -253,6 +255,7 @@ const costs = {
     return Math.max(0, c - discountFor(p, 'govern'));
   },
   draftCost(cfg, p, faith) {
+    if (p.charter === 'compact' && cfg.compact && cfg.compact.draftFree) return 0; // Compact candidate lever (config): dissenters make their own way to you
     const kin = faith === p.churchId || flags(p).draftAllKin;
     let c = kin ? cfg.draft.kinCost : cfg.draft.nonKinCost;
     return Math.max(0, c - discountFor(p, 'draft'));
@@ -283,7 +286,7 @@ function signCharter(game, p, charterId) {
   const tier = game.round <= 3 ? 'tier1Rounds1to3' : game.round <= 7 ? 'tier2Rounds4to7' : 'tier3Rounds8plus';
   if (charterId === 'company') p.money += cfg.charters.bonusTiers[tier].company;
   if (charterId === 'royal') { p.money += cfg.charters.bonusTiers[tier].royal; p.royalChurchCredit = true; }
-  // Compact: no bonus, no obligations (spec §4).
+  if (charterId === 'compact' && cfg.compact && cfg.compact.signingBonus) p.money += cfg.compact.signingBonus; // candidate lever (config-driven; 0 = spec §4: no bonus, no obligations)
   logLine(game, ptag(p) + ' signed the ' + charterId.charAt(0).toUpperCase() + charterId.slice(1) + ' Charter.');
 }
 
@@ -298,7 +301,7 @@ function* phaseActions(game) {
     plans.set(p.id, (yield* getPlan(game, p)) || []);
   }
   for (const p of playerOrder(game)) {
-    const markers = p.foundedSettlement ? 3 : 2; // spec §3: 3rd marker on first settlement
+    const markers = (p.foundedSettlement || (p.charter === 'compact' && game.cfg.compact && game.cfg.compact.markerAtSigning)) ? 3 : 2; // spec §3: 3rd marker on first settlement (Compact candidate: at signing — config)
     const usage = {};
     const intents = plans.get(p.id).slice(0, markers + 1); // +1 slot may hold the Voyage commitment
     let spent = 0;
@@ -694,6 +697,10 @@ function phaseHarvest(game) {
   const cfg = game.cfg;
   for (const p of game.players) {
     if (p.home < cfg.start.homeCapacity) { p.home++; game.ledger.created++; } // muster (spec §4)
+    if (p.charter === 'compact' && cfg.compact && cfg.compact.musterExtra) { // Compact candidate lever (config): the cause draws volunteers
+      const extra = Math.min(cfg.compact.musterExtra, cfg.start.homeCapacity - p.home);
+      p.home += extra; game.ledger.created += extra;
+    }
   }
   for (const t of Object.values(game.territories)) {
     const s = t.settlement;
@@ -777,6 +784,9 @@ function winterObligations(game) {
       p.money -= paid;
       if (paid < fine) p.influence = Math.max(0, p.influence - (fine - paid)); // AMBIGUITY: spec silent; mirrored from Company
       if (paid < fine) logLine(game, ptag(p) + ' could not pay the full Crown fine and lost Influence.');
+    } else if (p.charter === 'compact' && cfg.compact && (cfg.compact.winterCovenantIncome || cfg.compact.winterSettlementIncome)) {
+      p.money += (cfg.compact.winterCovenantIncome || 0) * Object.keys(p.covenants).length
+        + (cfg.compact.winterSettlementIncome || 0) * settlementsOf(game, p.id).length; // Compact candidate levers (config): self-governing colonies fund themselves
     }
     if (flags(p).establishmentGuestFriction) {
       // Catholics inside another faith's Establishment pay extra each Winter.
@@ -865,6 +875,7 @@ function boilThreshold(game, p, regionId) {
   const cov = covenantOf(game, regionId);
   if (flags(p).boilAt4) th = 4;                                            // Anglicans
   if (cov && cov.policy === 'community' && cov.holder === p.id) th = 4;    // Community holder
+  if (p.charter === 'compact' && game.cfg.compact && game.cfg.compact.boilAt4) th = 4; // Compact bend candidate (config-driven; see config/NOTES.md numbers-1.3.2 search)
   return Math.min(th, 4);                                                  // thresholds never stack (v2.1)
 }
 function* winterPressure(game) {
@@ -886,7 +897,7 @@ function* winterPressure(game) {
       if (flags(p).control3Pressure && s.control === 3) gain += 1;                  // Anglican friction
       gain += Math.max(0, (p.seizedByRegion[t.region] || 0) - 1);                   // Seize friction (standing rule)
       if (staffed(game, s, 'church')) gain -= 1;
-      if (p.charter === 'compact') gain -= 1;                                       // Compact bend (Ben ruling 2026-11-22): self-governing congregations chafe less — 1 less pressure gained, floored at 0 below
+      if (p.charter === 'compact' && game.cfg.compact && game.cfg.compact.minusPressure) gain -= 1; // 1.3.0 Compact bend (config-driven)
       gain = Math.max(0, gain);
       if (era === 3 && s.control === 3) gain *= 2;                                  // New Lights
       s.pressure += gain;
@@ -926,6 +937,7 @@ function* winterPressure(game) {
 }
 
 function draftEligible(game, p, regionId, pool) {
+  if (p.charter === 'compact' && game.cfg.compact && game.cfg.compact.draftAnywhere) return true; // Compact candidate lever (config): dissenters travel to the self-governing colony
   const inOrBeside = D.REGION_TERRITORIES[regionId].some(tid => {
     const spots = [tid, ...D.TERRITORIES[tid].adj];
     return spots.some(id => {
@@ -1098,6 +1110,7 @@ function winterCollapse(game) {
     const rivalC3 = game.players.some(p => p.id !== holder.id &&
       settlementsOf(game, p.id).some(s => s.control === 3 &&
         Object.values(game.territories).find(t => t.settlement === s).region === regionId));
+    if (holder.charter === 'compact' && game.cfg.compact && game.cfg.compact.neverCollapse) continue; // Compact candidate lever (config)
     if (holderSettlements === 0 || rivalC3 || (lostPlurality && rivalHasLC)) {
       logLine(game, 'The ' + cov.policy + ' covenant in ' + D.REGION_NAMES[regionId] + ' (' + ptag(holder) + ') has fallen.');
       delete holder.covenants[regionId];
@@ -1174,13 +1187,16 @@ function awardMajority(game, regionId, toTrack) {
 // ------------------------------------------------------------ covenant logic
 function covenantEligible(game, p, regionId) {
   if (covenantOf(game, regionId)) return false;
-  if (Object.keys(p.covenants).length >= 2) return false; // 2-token hard cap (spec §8)
+  const tokenCap = (p.charter === 'compact' && game.cfg.compact && game.cfg.compact.threeCovenants) ? 3 : 2;
+  if (Object.keys(p.covenants).length >= tokenCap) return false; // 2-token hard cap (spec §8; Compact candidate: 3 — config)
   const mine = settlementsOf(game, p.id).filter(s =>
     Object.values(game.territories).find(t => t.settlement === s).region === regionId);
-  if (mine.length < 2) return false; // settlements in at least 2 territories
+  const cp = game.cfg.compact || {};
+  const minSettle = p.charter === 'compact' ? (cp.minSettlements != null ? cp.minSettlements : 2) : 2;
+  if (mine.length < minSettle) return false; // settlements in at least 2 territories (Compact may need fewer — config)
   const rivalMax = Math.max(0, ...game.players.filter(x => x.id !== p.id).map(x =>
     settlementsOf(game, x.id).filter(s => Object.values(game.territories).find(t => t.settlement === s).region === regionId).length));
-  if (!(mine.length > rivalMax)) return false; // strict plurality
+  if (!(p.charter === 'compact' && cp.waivePlurality) && !(mine.length > rivalMax)) return false; // strict plurality (Compact may waive — config)
   if (p.charter !== 'compact') {
     const hasChurch = mine.some(s => s.buildings.includes('church'));
     if (!hasChurch) return false;
@@ -1219,7 +1235,7 @@ function endgamePoints(game, p) {
   const mySettlements = settlementsOf(game, p.id);
   pts += mySettlements.filter(s => s.buildings.includes('university')).length *
     (cfg.endgame.universityEach + (flags(p).universityEndgame ? cfg.endgame.anglicanUniversityExtra : 0));
-  pts += Object.keys(p.covenants).length * cfg.endgame.covenantHeldEach;
+  pts += Object.keys(p.covenants).length * (cfg.endgame.covenantHeldEach + ((p.charter === 'compact' && cfg.compact && cfg.compact.covenantEndgameExtra) || 0));
   let convertedVillages = 0;
   for (const nv of Object.values(game.natives)) if (nv.convertedTo === p.id) convertedVillages++;
   pts += convertedVillages * (cfg.endgame.convertedVillageEach + (flags(p).convertedVillageEndgame ? cfg.endgame.catholicConvertedVillageExtra : 0));
@@ -1269,7 +1285,7 @@ function endgameBreakdown(game, p, denominationPts) {
               community: 0, toleration: 0, swedish: 0, denomination: denominationPts || 0 };
   b.universities = mySettlements.filter(s => s.buildings.includes('university')).length *
     (cfg.endgame.universityEach + (flags(p).universityEndgame ? cfg.endgame.anglicanUniversityExtra : 0));
-  b.covenantsHeld = Object.keys(p.covenants).length * cfg.endgame.covenantHeldEach;
+  b.covenantsHeld = Object.keys(p.covenants).length * (cfg.endgame.covenantHeldEach + ((p.charter === 'compact' && cfg.compact && cfg.compact.covenantEndgameExtra) || 0));
   let convertedVillages = 0;
   for (const nv of Object.values(game.natives)) if (nv.convertedTo === p.id) convertedVillages++;
   b.convertedVillages = convertedVillages * (cfg.endgame.convertedVillageEach +
@@ -1306,7 +1322,8 @@ function checkInvariants(game) {
     if (!Number.isFinite(p.money) || p.money < 0) problems.push(`p${p.id} money ${p.money}`);
     if (!Number.isFinite(p.influence) || p.influence < 0) problems.push(`p${p.id} influence ${p.influence}`);
     if (p.home < 0 || p.home > cfg.start.homeCapacity) problems.push(`p${p.id} home ${p.home}`);
-    if (Object.keys(p.covenants).length > 2) problems.push(`p${p.id} covenant tokens >2`);
+    const tokenCap = (p.charter === 'compact' && cfg.compact && cfg.compact.threeCovenants) ? 3 : 2;
+    if (Object.keys(p.covenants).length > tokenCap) problems.push(`p${p.id} covenant tokens >${tokenCap}`);
     if (p.tableau.length > cfg.start.tableauSlots) problems.push(`p${p.id} tableau overflow`);
   }
   for (const t of Object.values(game.territories)) {
