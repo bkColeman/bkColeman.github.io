@@ -22,7 +22,7 @@ const CHURCH_BLURBS = {
 const CHARTER_BLURBS = {
   company: 'Largest signing bonus. Your first Voyage\'s passage is free. Every Winter pay a dividend of £2 per full £10 you hold (minimum £1); an unpaid dividend costs Influence.',
   royal: 'Moderate signing bonus, plus one free Church (the Build action is still spent). Every Winter pay a Crown fine of £1 per settlement above your total Control; an unpaid fine costs Influence.',
-  compact: 'No bonus and no obligations, ever. Passage is free for all your people. You may set covenants without a church in the region.',
+  compact: 'No bonus and no obligations, ever — and passage costs the standard rate, like everyone. Your settlements gain 1 less dissent pressure each Winter, and you may set covenants without a church in the region.',
 };
 const POLICY_BLURBS = {
   establishment: 'Establishment — your settlements here collect tax (Control × residents £ at Harvest). Other faiths\' settlements here gain +1 pressure each Winter. Control may reach 3.',
@@ -30,6 +30,17 @@ const POLICY_BLURBS = {
   toleration: 'Toleration — no tax. Control caps at 2 for everyone here; no dissent pressure and no boil-overs. Endgame +1 per dissenter sheltered in this region (max 5).',
 };
 const BOT_NAMES = Object.keys(BOTS.PERSONALITIES).concat(['random']);
+// What each phase is, what you decide, and why it matters (playtest fix:
+// the game must explain itself outside Phase 1 too).
+const PHASE_GUIDES = {
+  plan: '<b>Phase 1 — Actions.</b> Everyone plans secretly and simultaneously; plans then resolve in player order, and <i>your</i> actions resolve in the order you list them — so Migrate then Build founds in a territory you reach this same round. This is where nearly all your decisions happen.',
+  charter: '<b>Phase 2 — Voyages.</b> Committed ships sail in player order and land the same round; new arrivals are inactive until next round. The only decision here is signing your first charter.',
+  nativeFounding: '<b>Phase 1 — Actions, resolving.</b> Your founding reached a Native town: choose how the land changes hands.',
+  boil: '<b>Phase 4 — Winter.</b> Obligations and feeding are automatic; then dissent pressure boils over and you choose the response. After Winter, read the Winter report below the board: who ate, who starved, who converted, and whose covenant fell.',
+  draft: '<b>Phase 4 — Winter.</b> This Winter\'s exiles are drafted in turn. Sheltering your own faith (kin) grows your denomination; sheltering anyone at all pays a Toleration holder at game end.',
+  covenant: '<b>Covenant decision.</b> Covenants are set between phases the moment a player qualifies. They are never changed voluntarily — but they can fall in Winter if the holder loses the region.',
+  end: '<b>Charter Review, 1750.</b> Track Influence plus endgame points decide it. A tie is a shared victory.',
+};
 
 // ------------------------------------------------------------------ session
 let S = null;
@@ -37,7 +48,7 @@ function freshSession() {
   return {
     gen: null, game: null, req: null, result: null, seats: [],
     logSeen: 0, logLines: [], focus: 0, plan: null, gateFor: -1,
-    autoplay: false, autoPolicy: null, phaseLabel: 'Setup',
+    autoplay: false, autoPolicy: null, phaseLabel: 'Setup', winterReport: null,
   };
 }
 function el(id) { return document.getElementById(id); }
@@ -50,6 +61,7 @@ function faithLabel(f) {
 function hasFlag(p, f) { return !!D.CHURCH_BY_ID[p.churchId].flags[f]; }
 function ptag(p) { return 'P' + (p.id + 1) + ' ' + churchName(p.churchId); }
 function markersOf(p) { return p.foundedSettlement ? 3 : 2; }
+function nowStamp() { return new Date().toLocaleTimeString('en-GB'); } // HH:MM:SS, local time
 
 // A little added noise so the sim bots stay rational but beatable.
 function addNoise(policy, rng) {
@@ -104,7 +116,7 @@ function drive(answer) {
 function drainLog() {
   if (!S.game) return;
   const log = S.game.log || [];
-  while (S.logSeen < log.length) S.logLines.push(log[S.logSeen++]);
+  while (S.logSeen < log.length) S.logLines.push('[' + nowStamp() + '] ' + log[S.logSeen++]);
 }
 function autoAnswer(req) {
   const game = req.game, p = game.players[req.playerId], pol = S.autoPolicy;
@@ -145,23 +157,16 @@ function renderSetup() {
   </div>
   <details class="help"><summary>How a round works</summary>
     <p>Each round: <b>Phase 1 — Actions</b> (everyone plans simultaneously; 2 action markers, 3 once you have
-    founded a settlement; taking the same action twice yields half the second time). <b>Phase 2 — Voyages</b>
-    (committed ships sail in player order and land the same round). <b>Phase 3 — Harvest</b> (farms, wharves,
-    establishment tax, a settler musters at Home, the packet boat brings a settler once you have landed).
-    <b>Phase 4 — Winter</b> (charter obligations, feeding, dissent pressure and boil-overs, the Exodus draft,
-    covenant collapse checks). First to ${CFG.influence.trackTrigger} Influence triggers one final round;
-    otherwise the game ends after round 14 (1750). Highest total after endgame points wins; a tie is a shared victory.</p>
-    <p><b>Actions.</b> Europe: Recruit (£${CFG.actions.recruitCostPerPerson}/person, to your Home),
-    Fundraise (+£${CFG.actions.fundraiseBase}, decaying by era), Invest (buy a card from your own market row, or +2 crossing
-    capacity for £${CFG.passage.capacityUpgradeCost}). America: Build (found a settlement for £${CFG.buildings.foundSettlementCost}
-    where 2+ of your people stand, or build Farm £${CFG.buildings.farmCost} / Wharf £${CFG.buildings.wharfCost} /
-    Church £${CFG.buildings.churchCost} / University £${CFG.buildings.universityCost}), Trade (endow £${CFG.actions.endowRate} per
-    Influence, max ${CFG.actions.endowCapPerRound}/round; or trade at a Native town), Mission (convert minorities or win over
-    a Native town, sent from a settlement with a staffed Church — or a University, whose scholar converts 2),
-    Govern (raise Control, or pay £${CFG.actions.governSuppressCost} to drive out a dissenter), Migrate (move up to 6 of your
-    people, each at most 2 territories). Passage costs £${CFG.passage.costPerPerson} per person; every
-    ${CFG.passage.minorityPerFull} people you bring across, a minority-faith settler comes ashore with them.</p>
-  </details>`;
+    founded a settlement; taking the same action twice yields half the second time — except Voyage, which you may
+    take twice at full effect). Your actions resolve <b>in the order you choose them</b>, so Migrate then Build
+    settles a territory reached the same round. <b>Phase 2 — Voyages</b> (committed ships sail in player order and
+    land the same round). <b>Phase 3 — Harvest</b> (farms, wharves, establishment tax, a settler musters at Home,
+    the packet boat brings a settler once you have landed). <b>Phase 4 — Winter</b> (charter obligations, feeding,
+    dissent pressure and boil-overs, conversions, the Exodus draft, covenant collapse checks — followed by a
+    Winter report). First to ${CFG.influence.trackTrigger} Influence triggers one final round; otherwise the game
+    ends after round 14 (1750). Highest total after endgame points wins; a tie is a shared victory.</p>
+  </details>
+  ${referenceHTML()}`;
   renderSeatRows();
 }
 function renderSeatRows() {
@@ -225,10 +230,30 @@ function beginGame(seats, seed, autoplay) {
   drive(undefined);
 }
 
+// ------------------------------------------------- scoring & economy reference
+// Generated from numbers.json + data.js so it cannot drift from the engine.
+function referenceHTML() {
+  const I = CFG.influence, G = CFG.endgame, B = CFG.buildings, A = CFG.actions, P = CFG.passage;
+  const endowSeq = [0, 1, 2, 3].map(k => '£' + (A.endowRate + A.endowStep * k)).join(', ') + '…';
+  const endowSeqDutch = [0, 1, 2, 3].map(k => '£' + (A.dutchEndowRate + A.endowStep * k)).join(', ') + '…';
+  const rows = [
+    ['Influence (on the track)', `Settlement founded +${I.settlement} · first settlement in a region +${I.firstSettlementInRegion} more (banked at Winter if still held) · Church +${I.church} · University +${I.university} · Native alliance +${I.nativeAlliance} · first to Control 2 in a region +${I.firstControl2InRegion} · first to Control 3 +${I.firstControl3InRegion} · Largest Church in a region at an era break / game end +${I.majorityFirst} (tied leaders +${I.majoritySecond}) · Endow (below). Reaching ${I.trackTrigger} triggers one final round.`],
+    ['Endgame points', `Largest denomination overall +${G.largestDenominationFirst} / +${G.largestDenominationSecond} · each University +${G.universityEach} (Anglicans +${G.anglicanUniversityExtra} more) · each covenant held +${G.covenantHeldEach} · each converted Native village +${G.convertedVillageEach} (Catholics +${G.catholicConvertedVillageExtra} more) · each sheltered dissenter +${G.shelteredDissenterEach} (max ${G.shelteredDissenterCap}) · Community: +${G.communityPerSettlement} per own settlement in the region (max ${G.communityCap}) · Toleration: +${G.tolerationPerShelteredInRegion} per dissenter sheltered in the region (max ${G.tolerationCap}) · Swedish: +${G.swedishPerSettlementAbove3} per settlement above 3 (max ${G.swedishCap}).`],
+    ['Buildings', `Found a settlement £${B.foundSettlementCost} (on a Native town: +£${B.nativePurchaseExtraCost} to purchase, or seize free with lasting friction). Farm £${B.farmCost} — pays £${CFG.production.farmYield} at Harvest and, when staffed, feeds its whole settlement free at Winter. Wharf £${B.wharfCost} — pays £${CFG.production.wharfYield} at Harvest when staffed. Church £${B.churchCost} — when staffed, −1 pressure and converts 1 minority resident each Winter, and its settlement may send Missions. University £${B.universityCost} — needs a Church in the settlement, ${B.universityMinResidents}+ residents, Colonization era; when staffed, converts up to 2 minorities each Winter and its scholar's Missions convert 2 (or double Native progress).`],
+    ['Europe actions', `Recruit £${A.recruitCostPerPerson}/person to Home (capacity ${CFG.start.homeCapacity}). Fundraise +£${A.fundraiseBase} in Era 1, decaying to ⅔ then ⅓ in later eras. Invest: buy a card from your market pool of ${CFG.start.marketPoolSize} (dealt face-up at setup; bought cards leave an empty slot and the pool never refills; tableau limit ${CFG.start.tableauSlots}), or +${P.capacityUpgradeSize} crossing capacity for £${P.capacityUpgradeCost}. Voyage: up to twice per round, £${P.costPerPerson}/person, up to ${P.baseCrossingCapacity} people per sailing; every ${P.minorityPerFull} people you bring across, a minority-faith settler comes ashore with them.`],
+    ['America actions', `Build (above). Trade — Endow: each Endow action buys 1 Influence at an escalating price within the round: ${endowSeq} (Dutch ${endowSeqDutch}), resetting each round; or Native Trade at a town on/beside your settlement or camp: +£${A.nativeTradeYield} and +1 alliance progress. Mission: from a settlement with a staffed Church (or University) to your own settlement or an adjacent territory — convert 1 minority (scholar: 2) or +1 progress at a Native town (alliance at ${CFG.natives.allianceProgressThreshold} progress, conversion at ${CFG.natives.conversionProgressThreshold}). Govern: raise Control (to 1: £${CFG.govern.costToLevel['1']}, to 2: £${CFG.govern.costToLevel['2']} — doubled in a Toleration or un-covenanted region, to 3: £${CFG.govern.costToLevel['3']}), or drive out a dissenter for £${A.governSuppressCost}. Migrate: move up to 6 people, each at most 2 territories.`],
+    ['Winter', `Feeding: £${CFG.winter.feedingCostPerPerson} per person in a settlement without a staffed Farm (camps pay too); your first Winter in America costs double and Farms don't feed free. Unpaid food costs people — minorities first. Pressure: a settlement at Control ≥1 gains (minority residents + Control − 1) pressure each Winter, −1 with a staffed Church, −1 for Compact holders; at the boil-over threshold (3, or 4 for Anglicans / Community holders) you choose: Expel (free), Suppress (£${A.boilSuppressCost}), or Stand Down (Control −1). Drafting a sheltered exile costs £${CFG.draft.kinCost}.`],
+    ['Charters', `Company — bonus £${CFG.charters.bonusTiers.tier1Rounds1to3.company}/${CFG.charters.bonusTiers.tier2Rounds4to7.company}/${CFG.charters.bonusTiers.tier3Rounds8plus.company} by signing round (1–3 / 4–7 / 8+), first Voyage's passage free, Winter dividend £${CFG.charters.companyDividendPerFull10} per full £10 held (min £${CFG.charters.companyDividendMin}). Royal — bonus £${CFG.charters.bonusTiers.tier1Rounds1to3.royal}/${CFG.charters.bonusTiers.tier2Rounds4to7.royal}/${CFG.charters.bonusTiers.tier3Rounds8plus.royal}, one free Church, Winter Crown fine = settlements − total Control. Compact — ${esc(CHARTER_BLURBS.compact)}`],
+  ];
+  return `<details class="help"><summary>How to score / what things do</summary>` +
+    rows.map(([k, v]) => `<p><b>${k}.</b> ${v}</p>`).join('') + `</details>`;
+}
+
 // ------------------------------------------------------------------ rendering
 function renderAll() {
   const game = S.game;
   if (!game) return;
+  if (game.winterReport && game.winterReport.logEnd) S.winterReport = game.winterReport;
   // banner + standings
   const era = E.eraOf(game.round);
   const eraName = era === 1 ? 'Migration' : era === 2 ? 'Colonization' : 'Awakening';
@@ -243,13 +268,18 @@ function renderAll() {
   }).join('');
   // main
   let html = '';
+  const guide = S.result ? PHASE_GUIDES.end : (S.req ? PHASE_GUIDES[S.req.kind] : '');
+  if (guide) html += `<div class="phaseguide">${guide}</div>`;
   if (S.result) html += endHTML();
   else if (S.req) html += decisionHTML();
+  html += winterReportHTML(game);
+  html += `<h2>The map</h2>${mapHTML(game)}`;
   html += `<h2>The board</h2><div class="board">${game.regionsInPlay.map(rid => regionHTML(game, rid)).join('')}</div>`;
   if (game.frontierPool.length) {
     html += `<div class="panel"><b>Frontier pool</b> (unclaimed exiles, 2-player): ${game.frontierPool.map(f => faithChip(f)).join(' ')}</div>`;
   }
   html += `<h2>Players</h2><div class="players">${game.players.map(p => playerHTML(game, p)).join('')}</div>`;
+  html += referenceHTML();
   html += `<h2>Game log</h2><div id="log">${S.logLines.map(l => `<div>${esc(l)}</div>`).join('')}</div>`;
   el('app').innerHTML = html;
   const logEl = el('log');
@@ -263,18 +293,65 @@ function faithCounts(residents) {
   for (const r of residents) counts[r.faith] = (counts[r.faith] || 0) + 1;
   return Object.entries(counts).map(([f, n]) => `${n} ${esc(faithLabel(f))}`).join(', ');
 }
+// Residents as chips: the owner's own faith plain, minority faiths marked
+// with the .min style so dissenters are visible at a glance.
+function residentChips(residents, ownerFaith) {
+  const counts = {};
+  for (const r of residents) counts[r.faith] = (counts[r.faith] || 0) + 1;
+  return Object.entries(counts).map(([f, n]) =>
+    `<span class="faithchip${f === ownerFaith ? '' : ' min'}">${n} ${esc(faithLabel(f))}${f === ownerFaith ? '' : ' (minority)'}</span>`).join(' ');
+}
+function stripRound(l) { return l.replace(/^R\d+: /, ''); }
+function winterReportHTML(game) {
+  const wr = S.winterReport;
+  if (!wr) return '';
+  const lines = (game.log || []).slice(wr.logStart, wr.logEnd || undefined);
+  let h = `<div class="panel winterreport"><h3 style="margin-top:0;">Winter report — round ${wr.round} (${YEARS[wr.round] || ''})</h3>`;
+  const per = game.players.map(p => {
+    const tag = ptag(p);
+    let starved = 0, sheltered = 0;
+    for (const l of lines) {
+      if (l.includes(tag + ' lost ') && l.includes('to hunger')) starved += parseInt((l.match(/lost (\d+)/) || [])[1] || 0, 10);
+      if (l.includes(tag + ' sheltered ')) sheltered++;
+    }
+    return `<span><span class="dot" style="background:${SEAT_COLORS[p.id]}"></span><b>${esc(tag)}</b>: ${starved ? `<span class="pressure">${starved} starved</span>` : 'everyone fed'}${sheltered ? ` · sheltered ${sheltered} exile${sheltered > 1 ? 's' : ''}` : ''}</span>`;
+  });
+  h += `<div class="kv">${per.join('')}</div>`;
+  const prows = Object.keys(wr.pressureAfter || {}).filter(tid => (wr.pressureBefore[tid] || 0) !== wr.pressureAfter[tid]).map(tid => {
+    const s = game.territories[tid].settlement;
+    const owner = s && s.owner !== 'neutral' ? ptag(game.players[s.owner]) : 'Frontier settlement';
+    return `<div class="small">${esc(D.TERRITORIES[tid].name)} (${esc(owner)}): pressure ${wr.pressureBefore[tid] || 0} → ${wr.pressureAfter[tid]}</div>`;
+  });
+  if (prows.length) h += `<div style="margin-top:6px;"><b>Pressure changes</b>${prows.join('')}</div>`;
+  const sections = [
+    ['Boil-overs', lines.filter(l => l.includes('boiled over'))],
+    ['Conversions', lines.filter(l => l.includes('converted to'))],
+    ['Covenants fallen', lines.filter(l => l.includes('has fallen'))],
+    ['Exiles & the draft', lines.filter(l => l.includes('sheltered') || l.includes('Revival Harvest') || l.includes('frontier settlement') || l.includes('Frontier pool'))],
+  ];
+  for (const [title, ls] of sections) {
+    if (ls.length) h += `<div style="margin-top:6px;"><b>${title}</b>${ls.map(l => `<div class="small">${esc(stripRound(l))}</div>`).join('')}</div>`;
+  }
+  h += `<details style="margin-top:6px;"><summary class="small">Everything that happened this Winter</summary>${lines.length ? lines.map(l => `<div class="small">${esc(stripRound(l))}</div>`).join('') : '<div class="small">A quiet winter.</div>'}</details>`;
+  return h + `</div>`;
+}
 function regionHTML(game, rid) {
   const cov = E.covenantOf(game, rid);
   const lc = E.largestChurch(game, rid);
   const unlocked = E.regionUnlocked(game, rid);
   const pool = game.exodus[rid] || [];
   let meta = '';
-  if (!unlocked) meta += `<div><b>Closed until the Colonization era (round 5).</b></div>`;
+  if (!unlocked) meta += `<div><b>Opens Round 5</b> — this region is locked until the Colonization era.</div>`;
   meta += `<div>Covenant: ${cov ? `<b>${esc(cov.policy)}</b> — held by ${esc(ptag(game.players[cov.holder]))}` : 'none set'}</div>`;
   meta += `<div>Largest Church: ${lc !== null && lc !== undefined ? esc(churchName(game.players[lc].churchId)) + ' (' + E.adherentsInRegion(game, rid, game.players[lc].churchId) + ' adherents)' : '—'}</div>`;
   meta += `<div>Exodus pool: ${pool.length ? pool.map(f => faithChip(f)).join(' ') : '—'}</div>`;
   return `<div class="region${unlocked ? '' : ' locked'}"><h3>${esc(D.REGION_NAMES[rid])}</h3><div class="meta">${meta}</div>` +
     D.REGION_TERRITORIES[rid].map(tid => terrHTML(game, tid)).join('') + `</div>`;
+}
+function pressureMeter(game, s, owner, region) {
+  const th = E.boilThreshold(game, owner, region);
+  const pct = Math.max(0, Math.min(100, Math.round(100 * s.pressure / th)));
+  return `<span class="pmeter" title="Dissent pressure — boils over at ${th}"><span class="pfill" style="width:${pct}%"></span></span> Pressure ${s.pressure}/${th}`;
 }
 function terrHTML(game, tid) {
   const t = game.territories[tid], dt = D.TERRITORIES[tid];
@@ -295,18 +372,18 @@ function terrHTML(game, tid) {
   if (t.settlement) {
     const s = t.settlement;
     if (s.owner === 'neutral') {
-      body += `<div><span class="owner">Frontier settlement (neutral)</span> — ${s.residents.length} residents (${esc(faithCounts(s.residents))})</div>`;
+      body += `<div><span class="owner">Frontier settlement (neutral)</span> — ${residentChips(s.residents, null)}</div>`;
     } else {
       const owner = game.players[s.owner];
       const staff = BUILDINGS.filter(b => s.buildings.includes(b))
         .map(b => `${b}${E.staffed(game, s, b) ? ' ●' : ' ○'}`).join(' · ') || 'no buildings';
-      body += `<div><span class="owner" style="color:${SEAT_COLORS[s.owner]}">${esc(ptag(owner))}</span> — ${s.residents.length} residents (${esc(faithCounts(s.residents))})</div>`;
+      body += `<div><span class="owner" style="color:${SEAT_COLORS[s.owner]}">${esc(ptag(owner))}</span> — ${residentChips(s.residents, owner.churchId)}</div>`;
       body += `<div class="small">Buildings: ${staff} <span class="small">(● staffed, ○ unstaffed)</span></div>`;
-      body += `<div class="small">Control <span class="pips">${'●'.repeat(s.control)}${'○'.repeat(3 - s.control)}</span>${s.pressure > 0 ? ` · <span class="pressure">Pressure ${s.pressure}</span>` : ''}</div>`;
+      body += `<div class="small">Control <span class="pips">${'●'.repeat(s.control)}${'○'.repeat(3 - s.control)}</span> · ${pressureMeter(game, s, owner, t.region)}</div>`;
     }
   } else if (t.camp) {
     const c = t.camp, owner = game.players[c.owner];
-    const guests = (c.guests || []).length ? ` + ${(c.guests || []).map(f => esc(faithLabel(f))).join(', ')} (minorities)` : '';
+    const guests = (c.guests || []).length ? ` + ${(c.guests || []).map(f => `<span class="faithchip min">${esc(faithLabel(f))} (minority)</span>`).join(' ')}` : '';
     body += `<div><span class="owner" style="color:${SEAT_COLORS[c.owner]}">${esc(ptag(owner))}</span> camp — ${c.people} people${guests}${c.arrivedRound === game.round ? ' · <i>just landed, inactive this round</i>' : ''}</div>`;
   } else if (!nv) {
     body += `<div class="small">Empty</div>`;
@@ -328,6 +405,7 @@ function playerHTML(game, p) {
   const who = p.isHuman ? 'Human' : `Bot (${esc(seat.bot || p.botName)})`;
   const covs = Object.entries(p.covenants).map(([rid, pol]) => `${D.REGION_NAMES[rid]}: ${pol}`).join(' · ') || 'none';
   const focus = S.focus === p.id ? ' focus' : '';
+  const emptySlots = Math.max(0, CFG.start.marketPoolSize - p.row.length);
   return `<div class="pcard${focus}">
     <h3><span class="dot" style="background:${SEAT_COLORS[p.id]}"></span>${esc(ptag(p))} <span class="small">— ${who}</span></h3>
     <div class="small">${esc(CHURCH_BLURBS[p.churchId])}</div>
@@ -337,11 +415,78 @@ function playerHTML(game, p) {
     <div class="kv"><span>Charter: ${p.charter ? `<b>${p.charter}</b>${p.royalChurchCredit ? ' (free Church still available)' : ''}` : '<i>not signed yet</i>'}</span>
       <span>Covenants: ${esc(covs)}</span></div>
     ${p.charter ? `<div class="small">${esc(CHARTER_BLURBS[p.charter])}</div>` : ''}
-    <div><b>Market row</b> (only ${esc(churchName(p.churchId))} may buy):</div>
-    <div class="marketrow">${p.row.length ? p.row.map(c => `<span class="mcard"><span class="cname">${esc(c.name)}</span> — £${c.cost}<br><span class="small">${esc(cardText(c))}</span></span>`).join('') : '<span class="small">deck exhausted</span>'}</div>
+    <div><b>Market pool</b> (only ${esc(churchName(p.churchId))} may buy; bought cards leave an empty slot — the pool never refills):</div>
+    <div class="marketrow">${p.row.map(c => `<span class="mcard"><span class="cname">${esc(c.name)}</span> — £${c.cost}<br><span class="small">${esc(cardText(c))}</span></span>`).join('')}${'<span class="mcard empty">empty slot</span>'.repeat(emptySlots)}${p.row.length + emptySlots === 0 ? '<span class="small">pool exhausted</span>' : ''}</div>
     <div style="margin-top:6px;"><b>Tableau</b> (${p.tableau.length}/${CFG.start.tableauSlots}):</div>
     <div class="cardlist">${p.tableau.length ? p.tableau.map(c => `<span class="mcard"><span class="cname">${esc(c.name)}</span><br><span class="small">${esc(cardText(c))}</span></span>`).join('') : '<span class="small">no cards yet</span>'}</div>
   </div>`;
+}
+
+// ------------------------------------------------------------------ SVG map
+// Schematic map (not artwork): hand-placed territory boxes at roughly
+// geographic positions, adjacency lines, owner colors, compact counts.
+const MAP_POS = {
+  mainecoast: [856, 52], boston: [772, 108], plymouth: [838, 150], providence: [742, 168], ctriver: [648, 150],
+  albany: [566, 138], hudson: [596, 196], newamsterdam: [668, 246], longisland: [742, 238], newjersey: [622, 282],
+  philadelphia: [576, 318], delawarebay: [646, 344], lancaster: [492, 306], susquehanna: [452, 254], allegheny: [352, 272],
+  baltimore: [548, 382], potomac: [492, 404], jamestown: [566, 424], easternshore: [668, 408], norfolk: [618, 462],
+  piedmont: [428, 528], charleston: [540, 540], capefear: [596, 492], savannah: [496, 586], cherokee: [352, 566],
+};
+const REGION_LABEL_POS = { newengland: [636, 34], middle: [404, 120], pennsylvania: [296, 232], chesapeake: [420, 478], south: [316, 506] };
+function mapHTML(game) {
+  const inPlay = new Set(game.regionsInPlay);
+  let edges = '';
+  const seen = new Set();
+  for (const tid of Object.keys(MAP_POS)) {
+    if (!inPlay.has(D.TERRITORIES[tid].region)) continue;
+    for (const adj of D.TERRITORIES[tid].adj) {
+      if (!MAP_POS[adj] || !inPlay.has(D.TERRITORIES[adj].region)) continue;
+      const key = [tid, adj].sort().join('|');
+      if (seen.has(key)) continue;
+      seen.add(key);
+      edges += `<line x1="${MAP_POS[tid][0] + 59}" y1="${MAP_POS[tid][1] + 17}" x2="${MAP_POS[adj][0] + 59}" y2="${MAP_POS[adj][1] + 17}" stroke="#a08c5a" stroke-width="1.5" opacity="0.55"/>`;
+    }
+  }
+  let boxes = '';
+  for (const rid of game.regionsInPlay) {
+    const unlocked = E.regionUnlocked(game, rid);
+    const cov = E.covenantOf(game, rid);
+    const [lx, ly] = REGION_LABEL_POS[rid];
+    boxes += `<text x="${lx}" y="${ly}" font-size="15" font-weight="700" fill="${unlocked ? '#4a3f2a' : '#8a8172'}">${esc(D.REGION_NAMES[rid].toUpperCase())}${unlocked ? '' : ' — OPENS ROUND 5'}</text>`;
+    if (cov) {
+      boxes += `<circle cx="${lx + 7}" cy="${ly + 11}" r="8" fill="${SEAT_COLORS[cov.holder]}"/><text x="${lx + 7}" y="${ly + 15}" font-size="10" font-weight="700" fill="#ffffff" text-anchor="middle">${cov.policy[0].toUpperCase()}</text><text x="${lx + 19}" y="${ly + 15}" font-size="11" fill="#4a3f2a">${esc(cov.policy)} — ${esc(churchName(game.players[cov.holder].churchId))}</text>`;
+    }
+    for (const tid of D.REGION_TERRITORIES[rid]) {
+      const [x, y] = MAP_POS[tid];
+      const t = game.territories[tid], dt = D.TERRITORIES[tid];
+      let fill = '#efe9da', stroke = '#8a7c5c', dash = '', sub = '';
+      if (!unlocked) { fill = '#cfc9ba'; }
+      if (game.natives[tid]) {
+        const nv = game.natives[tid];
+        fill = '#d8c9a3';
+        sub = nv.convertedTo !== null && nv.convertedTo !== undefined ? 'Native · converted' : nv.alliedTo !== null && nv.alliedTo !== undefined ? 'Native · allied' : 'Native town';
+      }
+      if (t.settlement) {
+        const s = t.settlement;
+        if (s.owner === 'neutral') { fill = '#9a917e'; sub = `Frontier · ${s.residents.length} people`; }
+        else {
+          fill = SEAT_COLORS[s.owner];
+          const mins = s.residents.filter(r => r.faith !== game.players[s.owner].churchId).length;
+          sub = `${s.residents.length} people${mins ? ' · ◆' + mins + ' min' : ''} · C${s.control}`;
+        }
+      } else if (t.camp) {
+        fill = SEAT_COLORS[t.camp.owner]; dash = ' stroke-dasharray="5 3"';
+        const total = t.camp.people + (t.camp.guests || []).length;
+        sub = `camp · ${total} people${(t.camp.guests || []).length ? ' · ◆' + (t.camp.guests || []).length + ' min' : ''}`;
+      }
+      const textFill = (t.settlement && t.settlement.owner !== 'neutral') || t.camp ? '#ffffff' : '#4a3f2a';
+      boxes += `<g opacity="${unlocked ? '1' : '0.55'}"><rect x="${x}" y="${y}" width="118" height="34" rx="7" fill="${fill}" fill-opacity="${t.camp ? '0.45' : '0.92'}" stroke="${stroke}" stroke-width="1.5"${dash}/>` +
+        `<text x="${x + 59}" y="${y + 15}" font-size="12" font-weight="600" fill="${textFill}" text-anchor="middle">${esc(dt.name)}</text>` +
+        (sub ? `<text x="${x + 59}" y="${y + 28}" font-size="9.5" fill="${textFill}" text-anchor="middle">${esc(sub)}</text>` : '') + `</g>`;
+    }
+  }
+  return `<div class="mapwrap"><svg viewBox="0 0 1000 640" role="img" aria-label="Schematic map of the colonies">${edges}${boxes}</svg>` +
+    `<div class="small">Schematic map — boxes are colored by their owner (dashed = a camp, ◆ = minority residents living there). The panels below carry the full detail.</div></div>`;
 }
 
 // ------------------------------------------------------------------ decisions
@@ -437,37 +582,44 @@ function endHTML() {
 }
 
 // ------------------------------------------------------------------ planning
-// The human composes a plan of intents; the engine resolves them in order
-// during Phase 1 (the Voyage commitment sails in Phase 2). A projection of
-// money/Home/row/tableau is maintained so the panel only offers what the
-// player can actually do; the engine remains the final arbiter.
+// The human composes a plan of intents; the engine resolves them IN ORDER
+// during Phase 1 (Voyage commitments sail in Phase 2). A projection —
+// money, Home, market pool, tableau, AND board state (camps created by
+// Migrate, settlements founded, buildings added, Control raised) — is
+// recomputed by replaying the plan from the round-start state whenever
+// the plan changes, so the panel only offers what the player can actually
+// do in sequence. The engine remains the final arbiter.
+function mySpots(game, p) {
+  const out = [];
+  for (const t of Object.values(game.territories)) {
+    if (t.settlement && t.settlement.owner === p.id) out.push({ terr: t.id, region: t.region, settlement: t.settlement });
+    else if (t.camp && t.camp.owner === p.id) out.push({ terr: t.id, region: t.region, camp: t.camp });
+  }
+  return out;
+}
 function startPlan(req) {
   const game = req.game, p = game.players[req.playerId];
-  S.plan = {
-    playerId: p.id, intents: [], voyage: null, snaps: [],
-    projMoney: p.money, projHome: p.home,
-    projRow: p.row.slice(), projDeck: p.deck.slice(), projTableau: p.tableau.slice(),
-    projRoyalCredit: p.royalChurchCredit, projEndowed: 0,
-    projCapacityBonus: 0, form: null, formFrom: null, migrateMoves: [],
-  };
+  S.plan = { playerId: p.id, intents: [], form: null, formFrom: null, migFrom: null, migrateMoves: [] };
+  recomputeProjection();
 }
-function snapshot() {
-  const pl = S.plan;
-  pl.snaps.push(JSON.stringify({
-    m: pl.projMoney, h: pl.projHome, r: pl.projRow, d: pl.projDeck, t: pl.projTableau,
-    rc: pl.projRoyalCredit, e: pl.projEndowed, cb: pl.projCapacityBonus,
-  }));
-}
-function undoLast() {
-  const pl = S.plan, s = pl.snaps.pop();
-  if (!s) return;
-  const o = JSON.parse(s);
-  pl.projMoney = o.m; pl.projHome = o.h; pl.projRow = o.r; pl.projDeck = o.d; pl.projTableau = o.t;
-  pl.projRoyalCredit = o.rc; pl.projEndowed = o.e; pl.projCapacityBonus = o.cb;
-  pl.intents.pop(); renderAll();
+function recomputeProjection() {
+  const pl = S.plan, game = S.game, p = game.players[pl.playerId];
+  pl.projMoney = p.money;
+  pl.projHome = p.home;
+  pl.projRow = p.row.slice();
+  pl.projDeck = p.deck.slice();
+  pl.projTableau = p.tableau.slice();
+  pl.projRoyalCredit = p.royalChurchCredit;
+  pl.projEndowed = 0;
+  pl.projCapacityBonus = 0;
+  pl.projSpots = mySpots(game, p).map(s => s.settlement
+    ? { terr: s.terr, region: s.region, kind: 'settlement', residents: s.settlement.residents.map(r => r.faith), buildings: s.settlement.buildings.slice(), control: s.settlement.control, arrivedRound: -1 }
+    : { terr: s.terr, region: s.region, kind: 'camp', people: s.camp.people, guests: (s.camp.guests || []).slice(), arrivedRound: s.camp.arrivedRound });
+  const prefix = [];
+  for (const intent of pl.intents) { applyToProjection(intent, p, prefix); prefix.push(intent); }
 }
 function useCount(action) { return S.plan.intents.filter(i => i.action === action).length; }
-function markersUsed() { return S.plan.intents.length + (S.plan.voyage ? 1 : 0); }
+function markersUsed() { return S.plan.intents.length; }
 function projDiscount(target) {
   return S.plan.projTableau.reduce((n, c) => n + (c.effect.kind === 'discount' && c.effect.target === target ? (c.effect.amount || 0) : 0), 0);
 }
@@ -496,16 +648,35 @@ function projCrossingCapacity(p) {
   return CFG.passage.baseCrossingCapacity + p.capacityBonus + S.plan.projCapacityBonus +
     S.plan.projTableau.reduce((n, c) => n + (c.effect.kind === 'capacity' ? c.effect.amount : 0), 0);
 }
-function fundraiseYield(p) {
+function endowBase(p) { return hasFlag(p, 'endowBetter') ? CFG.actions.dutchEndowRate : CFG.actions.endowRate; }
+function nextEndowPrice(p) { return endowBase(p) + CFG.actions.endowStep * S.plan.projEndowed; }
+function fundraiseYield(p, priorUses) {
   let y = Math.round(CFG.actions.fundraiseBase * CFG.actions.fundraiseEraFactors[E.eraOf(S.game.round)]);
   if (hasFlag(p, 'fundraiseLess')) y -= CFG.actions.separatistFundraisePenalty;
-  const useNum = useCount('fundraise') + 1;
+  const useNum = (priorUses === undefined ? useCount('fundraise') : priorUses) + 1;
   if (useNum === 1) y += projActionBonus('fundraise');
   if (useNum >= 2) y = Math.floor(y / 2);
   return Math.max(0, y);
 }
-function applyToProjection(intent, p) {
+function spotTotal(spot) { return spot.kind === 'settlement' ? spot.residents.length : spot.people + spot.guests.length; }
+function takeFromSpot(spot, count, p) {
+  const moved = [];
+  if (spot.kind === 'settlement') {
+    for (let i = 0; i < count && spot.residents.length; i++) moved.push(spot.residents.pop());
+  } else {
+    let n = count;
+    while (n > 0 && spot.people > 0) { spot.people--; moved.push(p.churchId); n--; }
+    while (n > 0 && spot.guests.length) { moved.push(spot.guests.pop()); n--; }
+  }
+  return moved;
+}
+function giveToSpot(spot, faiths, p) {
+  if (spot.kind === 'settlement') spot.residents.push(...faiths);
+  else for (const f of faiths) { if (f === p.churchId) spot.people++; else spot.guests.push(f); }
+}
+function applyToProjection(intent, p, prefix) {
   const pl = S.plan;
+  const prior = a => prefix.filter(i => i.action === a).length;
   switch (intent.action) {
     case 'recruit': {
       const per = projRecruitPer(p), room = CFG.start.homeCapacity - pl.projHome;
@@ -514,15 +685,16 @@ function applyToProjection(intent, p) {
       pl.projHome += Math.min(add + (hasFlag(p, 'recruitBonus') ? 1 : 0), room);
       break;
     }
-    case 'fundraise': pl.projMoney += fundraiseYield(p); break;
+    case 'fundraise': pl.projMoney += fundraiseYield(p, prior('fundraise')); break;
     case 'invest': {
       if (intent.mode === 'capacity') { pl.projMoney -= CFG.passage.capacityUpgradeCost; pl.projCapacityBonus += CFG.passage.capacityUpgradeSize; break; }
       const card = pl.projRow[intent.rowIndex];
+      if (!card) break;
       let c = card.cost - projDiscount('invest') - (hasFlag(p, 'investDiscount') ? 2 : 0);
       pl.projMoney -= Math.max(0, c);
       pl.projRow.splice(intent.rowIndex, 1);
       pl.projTableau.push(card);
-      if (pl.projDeck.length && pl.projRow.length < CFG.start.marketRowSize) pl.projRow.push(pl.projDeck.pop());
+      // No refill: the market pool only shrinks.
       break;
     }
     case 'build': {
@@ -530,41 +702,89 @@ function applyToProjection(intent, p) {
         let cost = Math.max(0, CFG.buildings.foundSettlementCost - projDiscount('build'));
         if (D.TERRITORIES[intent.territory].traits.includes('native')) cost += CFG.buildings.nativePurchaseExtraCost;
         pl.projMoney -= cost;
+        const spot = pl.projSpots.find(s => s.terr === intent.territory && s.kind === 'camp');
+        if (spot) {
+          const residents = [];
+          for (let i = 0; i < spot.people; i++) residents.push(p.churchId);
+          residents.push(...spot.guests);
+          Object.assign(spot, { kind: 'settlement', residents, buildings: [], control: 0 });
+          delete spot.people; delete spot.guests;
+        }
       } else {
         pl.projMoney -= projBuildCost(p, intent.building);
         if (intent.building === 'church' && pl.projRoyalCredit) pl.projRoyalCredit = false;
+        const spot = pl.projSpots.find(s => s.terr === intent.territory && s.kind === 'settlement');
+        if (spot && !spot.buildings.includes(intent.building)) spot.buildings.push(intent.building);
       }
       break;
     }
     case 'trade': {
       if (intent.mode === 'endow') {
-        const rate = hasFlag(p, 'endowBetter') ? CFG.actions.dutchEndowRate : CFG.actions.endowRate;
-        pl.projEndowed += Math.floor(intent.amount / rate);
         pl.projMoney -= intent.amount;
+        pl.projEndowed += 1;
       } else {
         let y = CFG.actions.nativeTradeYield;
-        if (useCount('trade') + 1 >= 2) y = Math.floor(y / 2);
+        if (prior('trade') >= 1) y = Math.floor(y / 2);
         pl.projMoney += y;
       }
       break;
     }
     case 'govern': {
+      const spot = pl.projSpots.find(s => s.terr === intent.territory && s.kind === 'settlement');
       if (intent.mode === 'suppress') pl.projMoney -= CFG.actions.governSuppressCost;
-      else {
-        const t = S.game.territories[intent.territory];
-        pl.projMoney -= projGovernCost(p, t.region, t.settlement.control + 1);
+      else if (spot) {
+        pl.projMoney -= projGovernCost(p, spot.region, spot.control + 1);
+        spot.control += 1;
       }
       break;
     }
-    default: break; // mission, migrate: no money movement
+    case 'migrate': {
+      for (const mv of intent.moves) {
+        const src = pl.projSpots.find(s => s.terr === mv.from);
+        if (!src) continue;
+        const moved = takeFromSpot(src, mv.count, p);
+        if (!moved.length) continue;
+        let dst = pl.projSpots.find(s => s.terr === mv.to);
+        if (!dst) {
+          dst = { terr: mv.to, region: D.TERRITORIES[mv.to].region, kind: 'camp', people: 0, guests: [], arrivedRound: -1 };
+          pl.projSpots.push(dst);
+        }
+        giveToSpot(dst, moved, p);
+      }
+      break;
+    }
+    case 'voyage': {
+      pl.projHome -= intent.people;
+      if (p.charter) {
+        const probe = prior('voyage') > 0 ? Object.assign({}, p, { firstVoyageDone: true }) : p;
+        pl.projMoney -= E.costs.passageTotal(CFG, probe, intent.people);
+      }
+      break;
+    }
+    default: break; // mission: no money or board movement in the projection
   }
 }
 function addIntent(intent) {
-  const p = S.game.players[S.plan.playerId];
-  snapshot();
-  applyToProjection(intent, p);
   S.plan.intents.push(intent);
   S.plan.form = null;
+  recomputeProjection();
+  renderAll();
+}
+function removeIntent(i) {
+  S.plan.intents.splice(i, 1);
+  recomputeProjection();
+  renderAll();
+}
+function moveIntent(i, d) {
+  const pl = S.plan, j = i + d;
+  if (j < 0 || j >= pl.intents.length) return;
+  const t = pl.intents[i]; pl.intents[i] = pl.intents[j]; pl.intents[j] = t;
+  recomputeProjection();
+  renderAll();
+}
+function undoLast() {
+  S.plan.intents.pop();
+  recomputeProjection();
   renderAll();
 }
 function describeIntent(it) {
@@ -574,7 +794,7 @@ function describeIntent(it) {
     case 'fundraise': return 'Fundraise';
     case 'invest': return it.mode === 'capacity' ? 'Invest: +2 crossing capacity' : `Invest: buy a tableau card`;
     case 'build': return it.kind === 'found' ? `Found settlement at ${T(it.territory)}` : `Build ${it.building} at ${T(it.territory)}`;
-    case 'trade': return it.mode === 'endow' ? `Endow £${it.amount} for Influence` : `Trade at ${T(it.territory)}`;
+    case 'trade': return it.mode === 'endow' ? `Endow for 1 Influence` : `Trade at ${T(it.territory)}`;
     case 'mission': return `Mission from ${T(it.from)} → ${T(it.target)} (${it.targetType === 'native' ? 'Native town' : 'convert residents'})`;
     case 'govern': return it.mode === 'suppress' ? `Govern: drive out a dissenter at ${T(it.territory)}` : `Govern: raise Control at ${T(it.territory)}`;
     case 'migrate': return `Migrate: ${it.moves.map(mv => `${mv.count} from ${T(mv.from)} to ${T(mv.to)}`).join('; ')}`;
@@ -588,42 +808,42 @@ function planHTML(req) {
   const game = req.game, p = game.players[req.playerId], pl = S.plan;
   const markers = markersOf(p);
   let html = `<div class="panel decision"><h2 style="margin-top:0;"><span class="dot" style="background:${SEAT_COLORS[p.id]}"></span>${esc(ptag(p))} — plan your actions</h2>`;
-  html += `<p class="small">Phase 1 is simultaneous: everyone plans from the same board, then actions resolve in player order.
-    You have <b>${markers} action markers</b> (the Voyage commitment uses one). Taking the same action twice yields half the second time.
+  html += `<p class="small">Phase 1 is simultaneous: everyone plans from the same board, then plans resolve in player order.
+    <b>Your actions resolve in the order listed</b> — reorder with ↑/↓, remove with ✕. So Migrate then Build founds in a
+    territory reached this same round. You have <b>${markers} action markers</b>; Voyage may be taken up to twice (full
+    passage and capacity each time). Taking any other action twice yields half the second time.
     Projected after this plan: <b>£${pl.projMoney}</b>, <b>${pl.projHome}</b> people at Home.</p>`;
   html += `<div class="planlist"><b>Your plan (${markersUsed()}/${markers} markers):</b>`;
-  if (!pl.intents.length && !pl.voyage) html += ` <span class="small">nothing yet</span>`;
-  html += `<ol style="margin:4px 0;">${pl.intents.map(it => `<li>${esc(describeIntent(it))}</li>`).join('')}${pl.voyage ? `<li>${esc(describeIntent(pl.voyage))} <button onclick="clearVoyage()">remove</button></li>` : ''}</ol>`;
+  if (!pl.intents.length) html += ` <span class="small">nothing yet</span>`;
+  html += `<ol style="margin:4px 0;">${pl.intents.map((it, i) => `<li>${esc(describeIntent(it))} <span class="planbtns"><button onclick="moveIntent(${i},-1)" ${i === 0 ? 'disabled' : ''} title="Move earlier">↑</button><button onclick="moveIntent(${i},1)" ${i === pl.intents.length - 1 ? 'disabled' : ''} title="Move later">↓</button><button onclick="removeIntent(${i})" title="Remove">✕</button></span></li>`).join('')}</ol>`;
   if (pl.intents.length) html += `<button onclick="undoLast()">Undo last action</button> `;
   html += `<button class="primary" onclick="submitPlan()">Done planning — submit</button></div>`;
   const acts = [['recruit', 'Recruit'], ['fundraise', 'Fundraise'], ['invest', 'Invest'], ['build', 'Build'], ['trade', 'Trade'], ['mission', 'Mission'], ['govern', 'Govern'], ['migrate', 'Migrate'], ['voyage', 'Voyage']];
-  html += `<div class="actiongrid">${acts.map(([a, label]) => `<button ${markersUsed() >= markers && a !== 'voyage' ? 'disabled' : ''} ${a === 'voyage' && (pl.voyage || markersUsed() >= markers) ? 'disabled' : ''} onclick="setForm('${a}')">${label}</button>`).join('')}</div>`;
+  html += `<div class="actiongrid">${acts.map(([a, label]) => `<button ${markersUsed() >= markers || (a === 'voyage' && useCount('voyage') >= 2) ? 'disabled' : ''} onclick="setForm('${a}')">${label}</button>`).join('')}</div>`;
   if (pl.form) html += formHTML(pl.form, game, p);
   html += `</div>`;
   return html;
 }
 function submitPlan() {
-  const pl = S.plan;
-  const intents = pl.intents.slice();
-  if (pl.voyage) intents.push(pl.voyage);
+  const intents = S.plan.intents.slice();
   S.plan = null;
   answerDecision(intents);
 }
-function clearVoyage() { S.plan.voyage = null; renderAll(); }
 
 // ------------------------------------------------------------------ plan forms
-function mySpots(game, p) {
-  const out = [];
-  for (const t of Object.values(game.territories)) {
-    if (t.settlement && t.settlement.owner === p.id) out.push({ terr: t.id, region: t.region, settlement: t.settlement });
-    else if (t.camp && t.camp.owner === p.id) out.push({ terr: t.id, region: t.region, camp: t.camp });
-  }
-  return out;
+function projStaffed(spot, building) {
+  const fake = { buildings: spot.buildings, residents: spot.residents.map(f => ({ faith: f })) };
+  return E.staffed(S.game, fake, building);
+}
+function projPresenceNear(p, tid) {
+  const spots = [tid, ...D.TERRITORIES[tid].adj];
+  if (E.playerPresenceNear(S.game, p.id, tid)) return true;
+  return S.plan.projSpots.some(s => spots.includes(s.terr) && spotTotal(s) > 0);
 }
 function formHTML(form, game, p) {
   const pl = S.plan, T = id => D.TERRITORIES[id].name;
-  const spots = mySpots(game, p);
-  const settlements = spots.filter(s => s.settlement), camps = spots.filter(s => s.camp);
+  const settlements = pl.projSpots.filter(s => s.kind === 'settlement');
+  const camps = pl.projSpots.filter(s => s.kind === 'camp');
   switch (form) {
     case 'recruit': {
       const per = projRecruitPer(p);
@@ -637,12 +857,12 @@ function formHTML(form, game, p) {
       return `<div class="subform"><div class="row">Fundraise yields <b>£${fundraiseYield(p)}</b> right now (era-decayed; a second Fundraise this round yields half).
         <button onclick="addIntent({action:'fundraise'})">Add Fundraise</button></div></div>`;
     case 'invest': {
-      let h = `<div class="subform"><div><b>Your market row</b> (buying refills it from your own deck):</div>`;
+      let h = `<div class="subform"><div><b>Your market pool</b> — ${CFG.start.marketPoolSize} cards dealt face-up at setup; buying leaves an empty slot and the pool never refills:</div>`;
       pl.projRow.forEach((c, i) => {
         const cost = Math.max(0, c.cost - projDiscount('invest') - (hasFlag(p, 'investDiscount') ? 2 : 0));
         h += `<div class="row"><button ${pl.projMoney >= cost && pl.projTableau.length < CFG.start.tableauSlots ? '' : 'disabled'} onclick="addIntent({action:'invest', rowIndex:${i}})">Buy: ${esc(c.name)} — £${cost}</button> <span class="small">${esc(cardText(c))}</span></div>`;
       });
-      if (!pl.projRow.length) h += `<div class="small">Your deck is exhausted — only the capacity option remains.</div>`;
+      if (!pl.projRow.length) h += `<div class="small">Your pool is exhausted — only the capacity option remains.</div>`;
       h += `<div class="row"><button ${pl.projMoney >= CFG.passage.capacityUpgradeCost ? '' : 'disabled'} onclick="addIntent({action:'invest', mode:'capacity'})">Expand crossing capacity +${CFG.passage.capacityUpgradeSize} — £${CFG.passage.capacityUpgradeCost}</button></div></div>`;
       return h;
     }
@@ -650,34 +870,32 @@ function formHTML(form, game, p) {
       let h = `<div class="subform">`;
       let any = false;
       for (const c of camps) {
-        const total = c.camp.people + (c.camp.guests ? c.camp.guests.length : 0);
-        if (total < 2 || c.camp.arrivedRound === game.round) continue;
+        if (spotTotal(c) < 2 || c.arrivedRound === game.round) continue;
         const native = D.TERRITORIES[c.terr].traits.includes('native');
-        const cost = Math.max(0, CFG.buildings.foundSettlementCost - projDiscount('build')) + (native ? CFG.buildings.nativePurchaseExtraCost : 0);
+        const base = Math.max(0, CFG.buildings.foundSettlementCost - projDiscount('build'));
         any = true;
-        h += `<div class="row"><button ${pl.projMoney >= CFG.buildings.foundSettlementCost - projDiscount('build') ? '' : 'disabled'} onclick="addIntent({action:'build', kind:'found', territory:'${c.terr}'})">Found settlement at ${esc(T(c.terr))} — £${CFG.buildings.foundSettlementCost - projDiscount('build')}${native ? ` (+£${CFG.buildings.nativePurchaseExtraCost} if you purchase the Native town's land; seizing is free — you will be asked)` : ''}</button></div>`;
+        h += `<div class="row"><button ${pl.projMoney >= base ? '' : 'disabled'} onclick="addIntent({action:'build', kind:'found', territory:'${c.terr}'})">Found settlement at ${esc(T(c.terr))} — £${base}${native ? ` (+£${CFG.buildings.nativePurchaseExtraCost} if you purchase the Native town's land; seizing is free — you will be asked)` : ''}</button></div>`;
       }
       for (const s of settlements) {
         for (const b of BUILDINGS) {
-          if (s.settlement.buildings.includes(b)) continue;
-          if (b === 'university' && (E.eraOf(game.round) < 2 || !s.settlement.buildings.includes('church') || s.settlement.residents.length < CFG.buildings.universityMinResidents)) continue;
+          if (s.buildings.includes(b)) continue;
+          if (b === 'university' && (E.eraOf(game.round) < 2 || !s.buildings.includes('church') || s.residents.length < CFG.buildings.universityMinResidents)) continue;
           const cost = projBuildCost(p, b);
           any = true;
           h += `<div class="row"><button ${pl.projMoney >= cost ? '' : 'disabled'} onclick="addIntent({action:'build', kind:'building', territory:'${s.terr}', building:'${b}'})">Build ${b} at ${esc(T(s.terr))} — £${cost}${b === 'church' && pl.projRoyalCredit ? ' (Royal free Church)' : ''}</button></div>`;
         }
       }
-      if (!any) h += `<div class="small">Nothing you can build right now (founding needs a camp of 2+ people that did not land this round; a University needs a Church, ${CFG.buildings.universityMinResidents}+ residents, and the Colonization era).</div>`;
+      if (!any) h += `<div class="small">Nothing you can build right now (founding needs a camp of 2+ people that did not land this round — a camp your Migrate creates this plan counts; a University needs a Church, ${CFG.buildings.universityMinResidents}+ residents, and the Colonization era).</div>`;
       return h + `</div>`;
     }
     case 'trade': {
-      const rate = hasFlag(p, 'endowBetter') ? CFG.actions.dutchEndowRate : CFG.actions.endowRate;
-      const maxGain = Math.min(CFG.actions.endowCapPerRound - pl.projEndowed, Math.floor(pl.projMoney / rate));
+      const price = nextEndowPrice(p);
       let h = `<div class="subform">`;
-      if (maxGain >= 1) {
-        h += `<div class="row">Endow money for Influence at <b>£${rate} per point</b> (max ${CFG.actions.endowCapPerRound}/round):
-          <input type="number" id="f_gain" min="1" max="${maxGain}" value="1"> <button onclick="addEndow(${rate})">Add Endow</button></div>`;
-      } else h += `<div class="small">Endow unavailable (cap reached or not enough money at £${rate}/point).</div>`;
-      const towns = Object.keys(game.natives).filter(tid => E.playerPresenceNear(game, p.id, tid));
+      if (pl.projMoney >= price) {
+        h += `<div class="row">Endow for <b>1 Influence at £${price}</b> — each further endowment this round costs £${CFG.actions.endowStep} more (next would be £${price + CFG.actions.endowStep}); the price resets next round.
+          <button onclick="addEndow()">Add Endow</button></div>`;
+      } else h += `<div class="small">Endow unavailable (the next point costs £${price}).</div>`;
+      const towns = Object.keys(game.natives).filter(tid => projPresenceNear(p, tid));
       for (const tid of towns) {
         const y = useCount('trade') >= 1 ? Math.floor(CFG.actions.nativeTradeYield / 2) : CFG.actions.nativeTradeYield;
         h += `<div class="row"><button onclick="addIntent({action:'trade', mode:'native', territory:'${tid}'})">Trade at ${esc(T(tid))} (Native town) — +£${y} and +1 alliance progress</button></div>`;
@@ -687,17 +905,19 @@ function formHTML(form, game, p) {
     }
     case 'mission': {
       const era3 = E.eraOf(game.round) === 3;
-      const senders = settlements.filter(s => E.staffed(game, s.settlement, 'church') || E.staffed(game, s.settlement, 'university') || era3);
+      const senders = settlements.filter(s => projStaffed(s, 'church') || projStaffed(s, 'university') || era3);
       if (!senders.length) return `<div class="subform">Mission: you need a settlement with a staffed Church or University${era3 ? ' (in the Awakening, any settlement may send)' : ''}.</div>`;
       const from = pl.formFrom && senders.some(s => s.terr === pl.formFrom) ? pl.formFrom : senders[0].terr;
+      const fromSpot = senders.find(s => s.terr === from);
       let h = `<div class="subform"><div class="row">Send from:
-        <select onchange="S.plan.formFrom=this.value; renderAll()">${senders.map(s => `<option value="${s.terr}" ${s.terr === from ? 'selected' : ''}>${esc(T(s.terr))}${E.staffed(game, s.settlement, 'university') ? ' (University — scholar converts 2)' : ''}</option>`).join('')}</select></div>`;
+        <select onchange="S.plan.formFrom=this.value; renderAll()">${senders.map(s => `<option value="${s.terr}" ${s.terr === from ? 'selected' : ''}>${esc(T(s.terr))}${projStaffed(s, 'university') ? ' (University — scholar converts 2)' : ''}</option>`).join('')}</select></div>`;
       const targets = new Map();
       for (const tid of [from, ...D.TERRITORIES[from].adj]) {
-        const tt = game.territories[tid];
         if (game.natives[tid]) targets.set(tid + ':native', { target: tid, targetType: 'native', label: `Mission to the Native town at ${T(tid)}` });
-        if (tt.settlement && tt.settlement.owner === p.id && E.minoritiesIn(tt.settlement, p.churchId).length) {
-          targets.set(tid + ':res', { target: tid, targetType: 'residents', label: `Convert minorities at ${T(tid)} (${E.minoritiesIn(tt.settlement, p.churchId).length} present)` });
+        const spot = pl.projSpots.find(s => s.terr === tid && s.kind === 'settlement');
+        if (spot) {
+          const mins = spot.residents.filter(f => f !== p.churchId).length;
+          if (mins) targets.set(tid + ':res', { target: tid, targetType: 'residents', label: `Convert minorities at ${T(tid)} (${mins} present)` });
         }
       }
       if (!targets.size) h += `<div class="small">No reachable targets from there (missions are local: your own settlement or an adjacent territory).</div>`;
@@ -709,13 +929,13 @@ function formHTML(form, game, p) {
     case 'govern': {
       let h = `<div class="subform">`, any = false;
       for (const s of settlements) {
-        const target = s.settlement.control + 1;
+        const target = s.control + 1;
         if (target <= E.controlCeiling(game, p, s.region)) {
           const cost = projGovernCost(p, s.region, target);
           any = true;
           h += `<div class="row"><button ${pl.projMoney >= cost ? '' : 'disabled'} onclick="addIntent({action:'govern', mode:'raise', territory:'${s.terr}'})">Raise Control at ${esc(T(s.terr))} to ${target} — £${cost}</button></div>`;
         }
-        if (E.minoritiesIn(s.settlement, p.churchId).length) {
+        if (s.residents.some(f => f !== p.churchId)) {
           any = true;
           h += `<div class="row"><button ${pl.projMoney >= CFG.actions.governSuppressCost ? '' : 'disabled'} onclick="addIntent({action:'govern', mode:'suppress', territory:'${s.terr}'})">Drive out a dissenter at ${esc(T(s.terr))} — £${CFG.actions.governSuppressCost} (they join the region's Exodus; pressure −2)</button></div>`;
         }
@@ -725,17 +945,16 @@ function formHTML(form, game, p) {
     }
     case 'migrate': {
       const sources = [];
-      for (const s of settlements) if (s.settlement.residents.length) sources.push({ terr: s.terr, label: `${T(s.terr)} (settlement, ${s.settlement.residents.length} residents)`, avail: s.settlement.residents.length });
+      for (const s of settlements) if (s.residents.length) sources.push({ terr: s.terr, label: `${T(s.terr)} (settlement, ${s.residents.length} residents)`, avail: s.residents.length });
       for (const c of camps) {
-        const total = c.camp.people + (c.camp.guests ? c.camp.guests.length : 0);
-        if (total && c.camp.arrivedRound !== game.round) sources.push({ terr: c.terr, label: `${T(c.terr)} (camp, ${total} people)`, avail: total });
+        const total = spotTotal(c);
+        if (total && c.arrivedRound !== game.round) sources.push({ terr: c.terr, label: `${T(c.terr)} (camp, ${total} people)`, avail: total });
       }
       if (!sources.length) return `<div class="subform">Migrate: nobody in America can move right now.</div>`;
       const from = pl.migFrom && sources.some(s => s.terr === pl.migFrom) ? pl.migFrom : sources[0].terr;
       const srcAvail = sources.find(s => s.terr === from).avail;
       const dests = Object.keys(D.TERRITORIES).filter(tid => tid !== from && E.distance(game, from, tid) <= 2 && E.regionUnlocked(game, D.TERRITORIES[tid].region) &&
-        ((game.territories[tid].settlement && game.territories[tid].settlement.owner === p.id) ||
-         (game.territories[tid].camp && game.territories[tid].camp.owner === p.id) ||
+        (pl.projSpots.some(s => s.terr === tid) ||
          (!game.territories[tid].settlement && !game.territories[tid].camp)));
       const moved = pl.migrateMoves.reduce((n, mv) => n + mv.count, 0);
       let h = `<div class="subform"><div class="row">Move people (each at most 2 territories; up to 6 per Migrate action). From:
@@ -751,6 +970,8 @@ function formHTML(form, game, p) {
       return h + `</div>`;
     }
     case 'voyage': {
+      const priorVoyages = pl.intents.filter(i => i.action === 'voyage');
+      if (priorVoyages.length >= 2) return `<div class="subform">Voyage: you have already committed two sailings this round (the maximum).</div>`;
       const maxPeople = Math.min(pl.projHome, projCrossingCapacity(p));
       if (maxPeople < 1) return `<div class="subform">Voyage: nobody at Home to send.</div>`;
       const opts = [];
@@ -763,13 +984,16 @@ function formHTML(form, game, p) {
       }
       for (const s of settlements) opts.push({ tid: s.terr, label: `Reinforce your settlement at ${T(s.terr)}` });
       for (const c of camps) opts.push({ tid: c.terr, label: `Reinforce your camp at ${T(c.terr)}` });
+      for (const v of priorVoyages) {
+        if (!opts.some(o => o.tid === v.target)) opts.push({ tid: v.target, label: `Reinforce your landing at ${T(v.target)} (first ship sails earlier in Phase 2)` });
+      }
       if (!opts.length) return `<div class="subform">Voyage: no legal landing place.</div>`;
       const est = p.charter ? `Passage for a full load is about £${E.costs.passageTotal(CFG, p, maxPeople)} at your current charter.` :
-        'You have not signed a charter yet — you will choose one when the ship sails, and passage depends on it (a Company\'s first crossing is free; a Compact\'s crossings are always free).';
+        'You have not signed a charter yet — you will choose one when the first ship sails, and passage depends on it (a Company\'s first crossing is free; Royal pays a moderate bonus; Compact pays standard passage but its settlements stay calmer).';
       return `<div class="subform"><div class="row">Destination: <select id="f_vtarget">${opts.map(o => `<option value="${o.tid}">${esc(o.label)}</option>`).join('')}</select>
         People: <input type="number" id="f_vpeople" min="1" max="${maxPeople}" value="${maxPeople}">
-        <button onclick="setVoyage()">Commit Voyage</button></div>
-        <div class="small">The ship sails in Phase 2 (player order) and lands the same round; the settlers are inactive until next round. ${esc(est)}</div></div>`;
+        <button onclick="setVoyage()">Add Voyage</button></div>
+        <div class="small">The ship sails in Phase 2 (player order) and lands the same round; the settlers are inactive until next round. You may commit up to two sailings per round. ${esc(est)}</div></div>`;
     }
     default: return '';
   }
@@ -778,9 +1002,9 @@ function addRecruit() {
   const n = Math.max(1, parseInt(el('f_n').value, 10) || 1);
   addIntent({ action: 'recruit', count: n });
 }
-function addEndow(rate) {
-  const gain = Math.max(1, parseInt(el('f_gain').value, 10) || 1);
-  addIntent({ action: 'trade', mode: 'endow', amount: gain * rate });
+function addEndow() {
+  const p = S.game.players[S.plan.playerId];
+  addIntent({ action: 'trade', mode: 'endow', amount: nextEndowPrice(p) });
 }
 function addMove(from) {
   const to = el('f_mto').value;
@@ -791,9 +1015,7 @@ function addMove(from) {
 function setVoyage() {
   const target = el('f_vtarget').value;
   const people = Math.max(1, parseInt(el('f_vpeople').value, 10) || 1);
-  S.plan.voyage = { action: 'voyage', target, people };
-  S.plan.form = null;
-  renderAll();
+  addIntent({ action: 'voyage', target, people });
 }
 
 // Test hook (used by the headless UI tests; harmless in play).
