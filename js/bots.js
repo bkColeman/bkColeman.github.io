@@ -36,6 +36,35 @@ function emptyLanding(game, regionId, avoidNative = true) {
 }
 function minoritiesOf(p, s) { return s.residents.filter(r => r.faith !== p.churchId).length; }
 
+// Feeding-competence helpers (playtest fix): what the coming Winter will
+// charge this player for the people currently in America, per territory.
+// Camps always bill; settlements bill unless a staffed farm feeds them.
+// (At plan time the Starving Time is never pending — it is set by a landing
+// later in the round and priced into voyage planning separately.)
+function territoryFoodBill(game, p, cfg, t) {
+  const rate = cfg.winter.feedingCostPerPerson;
+  const billFor = (count, farmFed) => {
+    if (farmFed) return 0;
+    let billable = count;
+    if (p.churchId === 'swedish') billable -= Math.floor(count / 3); // every 3rd eats free
+    return billable * rate;
+  };
+  if (t.camp && t.camp.owner === p.id) {
+    return billFor(t.camp.people + (t.camp.guests ? t.camp.guests.length : 0), false);
+  }
+  const s = t.settlement;
+  if (s && s.owner === p.id) return billFor(s.residents.length, E.staffed(game, s, 'farm'));
+  return 0;
+}
+function foodBillByTerritory(game, p, cfg) {
+  const out = {};
+  for (const t of Object.values(game.territories)) {
+    const b = territoryFoodBill(game, p, cfg, t);
+    if (b > 0) out[t.id] = b;
+  }
+  return out;
+}
+
 function heuristic(P) {
   return {
     name: P.name,
@@ -82,14 +111,96 @@ function heuristic(P) {
       const spots = mySpots(game, p);
       const settlements = spots.filter(s => s.settlement);
       const camps = spots.filter(s => s.camp);
-      const push = (intent, estCost = 0) => { if (intents.length < markers) { intents.push(intent); money -= estCost; } };
+      // ---- feeding competence (playtest fix) ------------------------------
+      // Reserve the coming Winter's food bill (plus charter obligations)
+      // before any optional spending: a bot should never end a round
+      // planning to starve while a legal alternative exists. Obligations
+      // are collected in the same Winter, before feeding.
+      const billByTerr = foodBillByTerritory(game, p, cfg);
+      let foodReserve = Object.values(billByTerr).reduce((a, b) => a + b, 0);
+      // Harvest income lands BEFORE Winter feeding, and its yields are
+      // deterministic — net it against the bill so the reserve reflects
+      // what the treasury actually has to cover out of pocket.
+      let harvestExpected = 0;
+      for (const s of settlements) {
+        if (E.staffed(game, s.settlement, 'farm')) harvestExpected += cfg.production.farmYield;
+        if (E.staffed(game, s.settlement, 'wharf')) harvestExpected += cfg.production.wharfYield;
+        const cov = E.covenantOf(game, s.region);
+        if (cov && cov.policy === 'establishment' && cov.holder === p.id) {
+          harvestExpected += s.settlement.control * s.settlement.residents.length; // Establishment tax
+        }
+      }
+      for (const nv of Object.values(game.natives)) {
+        if (nv.alliedTo === p.id) harvestExpected += cfg.production.nativeAllianceHarvestYield;
+      }
+      // The packet boat's settler arrives at Harvest and eats this Winter.
+      if (p.hasLanded && spots.length) {
+        const first = spots[0];
+        if (first.camp || !E.staffed(game, first.settlement, 'farm')) foodReserve += cfg.winter.feedingCostPerPerson;
+      }
+      const effCharter = p.charter || P.charter;
+      let royalFine = 0;
+      if (effCharter === 'royal') {
+        const totalControl = settlements.reduce((n, s) => n + s.settlement.control, 0);
+        royalFine = Math.max(0, settlements.length - totalControl);
+      }
+      const floorNow = () => Math.max(0, foodReserve - harvestExpected) + royalFine +
+        (effCharter === 'company'
+          ? Math.max(cfg.charters.companyDividendMin, Math.floor(Math.max(0, money) / 10) * cfg.charters.companyDividendPerFull10)
+          : 0);
+      // If a crossing is likely this round, pre-reserve the arrivals' food
+      // too (Starving Time rates on a first landing) so earlier steps in
+      // this same plan cannot spend the food money.
+      const expectingVoyage = game.round >= P.sailNotBefore && p.home >= P.sailAtHome && !camps.length;
+      if (expectingVoyage) {
+        const n = Math.min(p.home, E.crossingCapacity(game, p));
+        foodReserve += n * cfg.winter.feedingCostPerPerson * (p.hasLanded ? 1 : cfg.winter.starvingTimeMultiplier);
+      }
+      const push = (intent, estCost = 0, opts = {}) => {
+        if (intents.length >= markers) return false;
+        if (estCost > 0 && !opts.essential && money - estCost < floorNow()) return false;
+        // While the treasury cannot cover the coming Winter, markers go to
+        // earning, not to free actions (missions, migrates) that leave the
+        // bill unpaid — starving by choice is never the plan.
+        if (estCost === 0 && !opts.essential && intent.action !== 'fundraise' && money < floorNow()) return false;
+        intents.push(intent); money -= estCost;
+        if (intent.action === 'govern' && intent.mode === 'raise') royalFine = Math.max(0, royalFine - 1);
+        if (intent.action === 'build' && intent.kind === 'found') royalFine += 1;
+        return true;
+      };
+      // Push, fundraising first if the reserve floor is the only obstacle.
+      const pushFunded = (intent, estCost = 0, opts = {}) => {
+        if (push(intent, estCost, opts)) return true;
+        if (estCost > 0 && intents.length < markers) {
+          push({ action: 'fundraise' }, -6);
+          return push(intent, estCost, opts);
+        }
+        return false;
+      };
       const canAfford = (c) => money >= c;
+      // Escalating endowment: each Endow action buys one point; the price
+      // climbs within the round. Track planned endows for shadow pricing.
+      const endowBase = p.churchId === 'dutch' ? cfg.actions.dutchEndowRate : cfg.actions.endowRate;
+      let endowsPlanned = 0;
+      const nextEndowPrice = () => endowBase + cfg.actions.endowStep * endowsPlanned;
+      // Earn first: if the treasury starts the round unable to cover the
+      // coming Winter, spend markers fundraising until it can (or the
+      // markers run out — Harvest income may still close the gap).
+      let earnGuard = 0;
+      while (money < floorNow() && intents.length < markers - (expectingVoyage ? 1 : 0) && earnGuard++ < 3) {
+        intents.push({ action: 'fundraise' });
+        money += Math.round(cfg.actions.fundraiseBase * cfg.actions.fundraiseEraFactors[E.eraOf(game.round)]);
+      }
 
-      // 1) Found settlements from ready camps.
+      // 1) Found settlements from ready camps. Feeding competence: never
+      //    found a SECOND settlement while an existing one has no staffed
+      //    farm — the farm comes first (step 3 builds it this same round).
+      const anyUnfedSettlement = settlements.some(s => !E.staffed(game, s.settlement, 'farm'));
       for (const c of camps) {
         const total = c.camp.people + (c.camp.guests ? c.camp.guests.length : 0);
         if (total >= 2 && c.camp.arrivedRound !== game.round && canAfford(cfg.buildings.foundSettlementCost)) {
-          push({ action: 'build', kind: 'found', territory: c.terr }, cfg.buildings.foundSettlementCost);
+          if (settlements.length >= 1 && anyUnfedSettlement) continue;
+          pushFunded({ action: 'build', kind: 'found', territory: c.terr }, cfg.buildings.foundSettlementCost);
         }
       }
       // 2) Spread: migrate 2 residents from a big settlement to an empty
@@ -102,7 +213,18 @@ function heuristic(P) {
             return !t.settlement && !t.camp && t.region === s.region &&
               E.distance(game, s.terr, id) <= 2 && !D.TERRITORIES[id].traits.includes('native');
           });
-          if (dest && !camps.length) { push({ action: 'migrate', moves: [{ from: s.terr, to: dest, count: 2 }] }); break; }
+          if (dest && !camps.length) {
+            const sourceFed = E.staffed(game, s.settlement, 'farm');
+            if (push({ action: 'migrate', moves: [{ from: s.terr, to: dest, count: 2 }] })) {
+              // Plans resolve in order, so the camp exists when the Found
+              // intent runs: found in the same round (sequenced plans).
+              // Movers leaving a farm-fed settlement become billable at
+              // the new camp — add their food to the reserve.
+              if (sourceFed) foodReserve += 2 * cfg.winter.feedingCostPerPerson;
+              push({ action: 'build', kind: 'found', territory: dest }, cfg.buildings.foundSettlementCost);
+            }
+            break;
+          }
         }
       }
       // 3) Buildings. A settlement without a farm is a feeding liability, so
@@ -113,7 +235,15 @@ function heuristic(P) {
           if (s.settlement.buildings.includes(b)) continue;
           if (b === 'university' && (!s.settlement.buildings.includes('church') || s.settlement.residents.length < cfg.buildings.universityMinResidents)) continue;
           const cost = E.costs.buildCost(cfg, p, b);
-          if (canAfford(cost + P.reserve)) push({ action: 'build', kind: 'building', territory: s.terr, building: b }, cost);
+          if (b === 'farm') {
+            // A farm deletes its settlement's food bill: it may spend into
+            // the reserve, and the reserve shrinks by the bill it removes.
+            if (canAfford(cost) && push({ action: 'build', kind: 'building', territory: s.terr, building: b }, cost, { essential: true })) {
+              foodReserve -= (billByTerr[s.terr] || 0);
+            }
+          } else if (canAfford(cost + P.reserve)) {
+            push({ action: 'build', kind: 'building', territory: s.terr, building: b }, cost);
+          }
           if (intents.length >= markers) break;
         }
         if (intents.length >= markers) break;
@@ -196,10 +326,10 @@ function heuristic(P) {
         // Stage-2 bot-competence fix: consider endowing BEFORE the fill loop
         // spends every marker on Recruit/Fundraise — stage 1's step order
         // meant hoarded money (e.g. establishment tax) almost never became
-        // Influence. One endow intent per round; the engine caps the gain.
+        // Influence. Each endow buys one point at the escalating price.
         if (!endowed && money > (P.endow ? 20 : 30) && game.round >= (P.endow ? 8 : 10)) {
-          push({ action: 'trade', mode: 'endow', amount: money - 12 }, 6);
-          endowed = true;
+          const price = nextEndowPrice();
+          if (push({ action: 'trade', mode: 'endow', amount: price }, price)) { endowed = true; endowsPlanned++; }
           if (intents.length === before) break;
           continue;
         }
@@ -223,13 +353,38 @@ function heuristic(P) {
       }
       // 7) Endow spare money late (economist early, everyone eventually:
       //    hoarded money is worth nothing at the Charter Review).
-      if (!endowed && intents.length < markers && money > (P.endow ? 24 : 34) && game.round >= (P.endow ? 9 : 11)) {
-        push({ action: 'trade', mode: 'endow', amount: money - 14 });
+      if (intents.length < markers && money > (P.endow ? 24 : 34) && game.round >= (P.endow ? 9 : 11)) {
+        // A second point this round is allowed — at the escalated price.
+        const price = nextEndowPrice();
+        if (push({ action: 'trade', mode: 'endow', amount: price }, price)) endowsPlanned++;
       }
-      // 8) Voyage last (committed in Phase 1, resolves in Phase 2).
-      if (this._wantsVoyage(game, p, P) && intents.length < markers) {
-        const target = this._voyageTarget(game, p, P);
-        if (target) intents.push({ action: 'voyage', target, people: Math.min(p.home, E.crossingCapacity(game, p)) });
+      // 8) Voyages last (committed in Phase 1, resolve in Phase 2; up to
+      //    two sailings). Loads are capped by what the player can feed:
+      //    passage + the existing reserve + the new arrivals' food must
+      //    fit inside money + signing bonus. A second sailing goes to the
+      //    same destination (reinforcing the landing) and only with
+      //    another full load ready at Home.
+      let homeShadow = p.home;
+      let voyages = 0;
+      let lastTarget = null;
+      while (voyages < 2 && intents.length < markers) {
+        if (game.round < P.sailNotBefore) break;
+        if (homeShadow < P.sailAtHome) break;
+        if (myCamps(game, p).length) break; // an unfounded camp blocks more sailings
+        if (voyages === 1 && homeShadow < E.crossingCapacity(game, p)) break;
+        let target = lastTarget;
+        if (!target) { target = this._voyageTarget(game, p, P); if (!target) break; }
+        const firstDone = voyages === 0 ? p.firstVoyageDone : true;
+        const people = this._affordableLoad(game, p, P, money, homeShadow, foodReserve + royalFine, firstDone);
+        if (people <= 0) break;
+        intents.push({ action: 'voyage', target, people });
+        money -= this._passageFor(game, p, P, people, firstDone);
+        homeShadow -= people;
+        if (voyages === 1) {
+          foodReserve += people * cfg.winter.feedingCostPerPerson * (p.hasLanded ? 1 : cfg.winter.starvingTimeMultiplier);
+        }
+        lastTarget = target;
+        voyages++;
       }
       return intents.slice(0, markers);
     },
@@ -247,6 +402,29 @@ function heuristic(P) {
       const starvingCost = p.hasLanded ? 0 :
         n * game.cfg.winter.feedingCostPerPerson * game.cfg.winter.starvingTimeMultiplier;
       return cost + starvingCost + (p.hasLanded ? 0 : game.cfg.buildings.foundSettlementCost) + P.sailBuffer;
+    },
+    _passageFor(game, p, P, n, firstVoyageDone) {
+      // Passage as the engine will charge it once the charter is signed.
+      const probe = { ...p, charter: p.charter || P.charter, firstVoyageDone: !!firstVoyageDone };
+      return E.costs.passageTotal(game.cfg, probe, n);
+    },
+    _affordableLoad(game, p, P, money, home, reserve, firstVoyageDone) {
+      // Largest load whose passage still leaves the Winter reserve covered
+      // (existing bill + the new arrivals' own food, at Starving Time
+      // rates on a first landing, plus the founding cost of a first camp).
+      const cfg = game.cfg;
+      const cap = Math.min(home, E.crossingCapacity(game, p));
+      const bonus = this._signingBonus(game, p, P);
+      const rate = cfg.winter.feedingCostPerPerson * (p.hasLanded ? 1 : cfg.winter.starvingTimeMultiplier);
+      for (let n = cap; n >= 1; n--) {
+        const passage = this._passageFor(game, p, P, n, firstVoyageDone);
+        // Mixed ships: each full group of arrivals brings a minority
+        // settler who pays no passage but still eats — reserve for them.
+        const minorities = Math.floor(((p.arrivalRemainder || 0) + n) / cfg.passage.minorityPerFull);
+        const need = passage + reserve + (n + minorities) * rate + (p.hasLanded ? 0 : cfg.buildings.foundSettlementCost);
+        if (money + bonus >= need) return n;
+      }
+      return 0;
     },
     _wantsVoyage(game, p, P) {
       if (game.round < P.sailNotBefore) return false;

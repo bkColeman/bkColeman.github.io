@@ -4,8 +4,8 @@ window.CCCModules['numbers'] = {
     "boilSuppressCost": 3,
     "dutchEndowRate": 3,
     "dutchRecruitExtra": 1,
-    "endowCapPerRound": 1,
     "endowRate": 4,
+    "endowStep": 2,
     "fundraiseBase": 9,
     "fundraiseEraFactors": {
       "1": 1.0,
@@ -108,15 +108,15 @@ window.CCCModules['numbers'] = {
     "swedishFarmBonus": 1,
     "wharfYield": 5
   },
-  "rulesVersion": "spec-2.1-stage1",
+  "rulesVersion": "spec-2.2-playtest1",
   "start": {
     "homeCapacity": 8,
     "homePeople": 3,
-    "marketRowSize": 3,
+    "marketPoolSize": 7,
     "money": 14,
     "tableauSlots": 6
   },
-  "version": "numbers-1.2.0",
+  "version": "numbers-1.3.0",
   "winter": {
     "catholicEstablishmentExtraPerSettlement": 1,
     "feedingCostPerPerson": 1,
