@@ -1,0 +1,87 @@
+/* Church, Charter & Covenant — playtest site. Plain and readable on purpose:
+   system fonts, muted colors, tables and panels. No animations. */
+* { box-sizing: border-box; }
+body {
+  font-family: -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  margin: 0; background: #e8e2d6; color: #26221b; font-size: 15px; line-height: 1.4;
+}
+header#topbar {
+  background: #3d3428; color: #f0e9da; padding: 10px 16px; position: sticky; top: 0; z-index: 5;
+  border-bottom: 3px solid #8a6d1f;
+}
+header .title { font-size: 20px; font-weight: 700; }
+header .subtitle { font-weight: 400; font-size: 14px; color: #cbbfa5; }
+.banner { margin-top: 4px; font-size: 16px; }
+.standings { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.standing-chip {
+  background: #55483a; border: 1px solid #77694f; border-radius: 4px; padding: 3px 9px; font-size: 13px;
+}
+.standing-chip b { color: #fff; }
+main { padding: 14px 16px 40px; max-width: 1280px; margin: 0 auto; }
+h2 { font-size: 18px; margin: 18px 0 8px; border-bottom: 2px solid #b6a888; padding-bottom: 3px; }
+h3 { font-size: 15px; margin: 12px 0 6px; }
+button {
+  font: inherit; font-size: 14px; background: #f5efe1; border: 1px solid #8a7c5c; border-radius: 4px;
+  padding: 5px 11px; cursor: pointer; color: #26221b;
+}
+button:hover { background: #eee3c8; }
+button:disabled { opacity: 0.45; cursor: default; }
+button.primary { background: #44583c; color: #fff; border-color: #2f4029; font-weight: 600; }
+button.primary:hover { background: #52684a; }
+button.danger { background: #7a3b2e; color: #fff; border-color: #5c2a20; }
+select, input[type="number"], input[type="text"] {
+  font: inherit; font-size: 14px; padding: 4px 6px; border: 1px solid #8a7c5c; border-radius: 4px; background: #fffdf6;
+}
+.panel { background: #f7f2e4; border: 1px solid #b6a888; border-radius: 6px; padding: 12px 14px; margin: 12px 0; }
+.panel.decision { border: 2px solid #44583c; background: #f2f5e9; }
+.panel.setup { max-width: 760px; }
+table { border-collapse: collapse; width: 100%; }
+th, td { border: 1px solid #c9bc9c; padding: 5px 8px; text-align: left; vertical-align: top; font-size: 14px; }
+th { background: #e7ddc4; }
+.small { font-size: 13px; color: #5c5342; }
+.tag {
+  display: inline-block; font-size: 11px; padding: 0 6px; border-radius: 8px; background: #ddd2b4;
+  border: 1px solid #b6a888; margin-right: 3px; white-space: nowrap;
+}
+.tag.native { background: #d8c9a3; }
+.tag.refuge { background: #b9c4a5; }
+.tag.landing { background: #a9bfd0; }
+.pips { letter-spacing: 1px; white-space: nowrap; }
+.pressure { color: #8c2f1d; font-weight: 600; }
+.owner { font-weight: 700; }
+.board { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 12px; }
+.region { background: #f7f2e4; border: 1px solid #b6a888; border-radius: 6px; padding: 10px 12px; }
+.region.locked { opacity: 0.55; }
+.region h3 { margin-top: 0; display: flex; justify-content: space-between; gap: 8px; }
+.region .meta { font-size: 13px; margin-bottom: 6px; }
+.terr { border-top: 1px solid #ddd2b4; padding: 6px 2px; }
+.terr .tname { font-weight: 600; }
+.faithchip {
+  display: inline-block; font-size: 12px; background: #fffdf6; border: 1px solid #b6a888;
+  border-radius: 3px; padding: 0 5px; margin: 1px 2px 1px 0;
+}
+.faithchip.kin { border-color: #44583c; background: #e3ecd9; font-weight: 600; }
+.players { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; }
+.pcard { background: #f7f2e4; border: 1px solid #b6a888; border-radius: 6px; padding: 10px 12px; }
+.pcard.focus { border: 2px solid #44583c; }
+.pcard h3 { margin-top: 0; }
+.kv { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 14px; margin: 4px 0; }
+.marketrow, .cardlist { display: flex; flex-wrap: wrap; gap: 6px; }
+.mcard { background: #fffdf6; border: 1px solid #b6a888; border-radius: 4px; padding: 5px 8px; font-size: 13px; max-width: 230px; }
+.mcard .cname { font-weight: 600; }
+#log {
+  background: #2e2820; color: #e5dcc4; border-radius: 6px; padding: 10px 14px;
+  height: 260px; overflow-y: auto; font-size: 13px;
+}
+#log div { padding: 1px 0; border-bottom: 1px solid #453d2f; }
+.planlist { margin: 8px 0; }
+.planlist li { margin: 3px 0; }
+.actiongrid { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+.subform { background: #fffdf6; border: 1px solid #c9bc9c; border-radius: 4px; padding: 8px 10px; margin: 8px 0; }
+.subform .row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 4px 0; }
+.err { color: #8c2f1d; font-weight: 600; }
+.win { background: #e3ecd9 !important; }
+details.help { background: #f7f2e4; border: 1px solid #b6a888; border-radius: 6px; padding: 8px 14px; margin: 12px 0; }
+details.help summary { cursor: pointer; font-weight: 600; }
+.seatrow { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 6px 0; border-bottom: 1px solid #ddd2b4; }
+.dot { display: inline-block; width: 11px; height: 11px; border-radius: 50%; margin-right: 5px; vertical-align: baseline; }
