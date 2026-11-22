@@ -107,7 +107,7 @@ function heuristic(P) {
       const cfg = game.cfg;
       const intents = [];
       let money = p.money;
-      const markers = p.foundedSettlement ? 3 : 2;
+      const markers = (p.foundedSettlement || (p.charter === 'compact' && cfg.compact && cfg.compact.markerAtSigning)) ? 3 : 2;
       const spots = mySpots(game, p);
       const settlements = spots.filter(s => s.settlement);
       const camps = spots.filter(s => s.camp);
@@ -392,7 +392,8 @@ function heuristic(P) {
       if (p.charter) return 0;
       const tier = game.round <= 3 ? 'tier1Rounds1to3' : game.round <= 7 ? 'tier2Rounds4to7' : 'tier3Rounds8plus';
       return P.charter === 'company' ? game.cfg.charters.bonusTiers[tier].company
-        : P.charter === 'royal' ? game.cfg.charters.bonusTiers[tier].royal : 0;
+        : P.charter === 'royal' ? game.cfg.charters.bonusTiers[tier].royal
+        : P.charter === 'compact' && game.cfg.compact ? (game.cfg.compact.signingBonus || 0) : 0;
     },
     _fundsNeeded(game, p, P) {
       const n = Math.min(Math.max(p.home, P.sailAtHome), E.crossingCapacity(game, p));
@@ -473,7 +474,7 @@ function randomBot() {
     chooseBoil: (game, p, ctx) => game.rng.pick(ctx.canDepart ? ['expel', 'suppress', 'standdown'] : ['suppress', 'standdown']),
     chooseDraft: (game, p, pool) => (game.rng.next() < 0.5 && pool.length ? game.rng.int(pool.length) : null),
     planActions(game, p) {
-      const markers = p.foundedSettlement ? 3 : 2;
+      const markers = (p.foundedSettlement || (p.charter === 'compact' && game.cfg.compact && game.cfg.compact.markerAtSigning)) ? 3 : 2;
       const intents = [];
       const spots = mySpots(game, p);
       const settlements = spots.filter(s => s.settlement);

@@ -45,6 +45,23 @@ window.CCCModules['numbers'] = {
     "companyDividendMin": 1,
     "companyDividendPerFull10": 2
   },
+  "compact": {
+    "boilAt4": false,
+    "covenantEndgameExtra": 3,
+    "draftAnywhere": false,
+    "draftFree": false,
+    "markerAtSigning": false,
+    "minSettlements": 1,
+    "minusPressure": false,
+    "musterExtra": 0,
+    "neverCollapse": false,
+    "recruitDiscount": 0,
+    "signingBonus": 0,
+    "threeCovenants": false,
+    "waivePlurality": true,
+    "winterCovenantIncome": 0,
+    "winterSettlementIncome": 1
+  },
   "draft": {
     "kinCost": 1,
     "nonKinCost": 1
@@ -98,7 +115,7 @@ window.CCCModules['numbers'] = {
     "capacityUpgradeSize": 2,
     "costPerPerson": 3,
     "minorityPerFull": 4,
-    "separatistFreePassage": 3
+    "separatistFreePassage": 2
   },
   "production": {
     "dutchWharfBonus": 1,
@@ -116,7 +133,7 @@ window.CCCModules['numbers'] = {
     "money": 14,
     "tableauSlots": 6
   },
-  "version": "numbers-1.3.0",
+  "version": "numbers-1.3.2",
   "winter": {
     "catholicEstablishmentExtraPerSettlement": 1,
     "feedingCostPerPerson": 1,
