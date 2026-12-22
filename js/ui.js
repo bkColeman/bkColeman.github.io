@@ -419,108 +419,161 @@ function playerHTML(game, p) {
 }
 
 // ------------------------------------------------------------------ SVG map
-// Schematic map (not artwork): hand-placed territory boxes at roughly
-// geographic positions, adjacency lines, owner colors, compact counts.
-const MAP_POS = {
-  mainecoast: [856, 52], boston: [772, 108], plymouth: [838, 150], providence: [742, 168], ctriver: [648, 150],
-  albany: [566, 138], hudson: [596, 196], newamsterdam: [668, 246], longisland: [742, 238], newjersey: [622, 282],
-  philadelphia: [576, 318], delawarebay: [646, 344], lancaster: [492, 306], susquehanna: [452, 254], allegheny: [352, 272],
-  baltimore: [548, 382], potomac: [492, 404], jamestown: [566, 424], easternshore: [668, 408], norfolk: [618, 462],
-  piedmont: [428, 528], charleston: [540, 540], capefear: [596, 492], savannah: [496, 586], cherokee: [352, 566],
-};
-const REGION_LABEL_POS = { newengland: [636, 34], middle: [404, 120], pennsylvania: [296, 232], chesapeake: [420, 478], south: [316, 506] };
+// Risk-style board: the eastern seaboard cropped to the colonial coast.
+// Territories are contiguous land polygons sharing borders with their
+// engine neighbours (derived borders below: thin = within a region,
+// thick = region boundary or coastline). The six adjacencies that cross
+// water are dashed sea lanes. Display only — no rules live here.
+const MAP_POLY = {"mainecoast":[[640,42],[720,34],[800,40],[845,48],[868,72],[842,92],[828,104],[812,122],[798,128],[748,118],[700,100],[652,104]],"boston":[[652,104],[700,100],[748,118],[798,128],[810,142],[804,158],[788,170],[760,176],[724,168],[700,150],[676,128]],"providence":[[652,104],[676,128],[700,150],[724,168],[742,192],[724,214],[694,207],[688,198],[676,190],[660,160],[652,128]],"plymouth":[[724,168],[742,192],[724,214],[694,207],[700,216],[760,212],[795,205],[820,198],[836,164],[856,150],[878,168],[874,190],[848,198],[812,176],[788,170],[760,176]],"ctriver":[[560,92],[652,104],[652,128],[660,160],[676,190],[688,198],[694,207],[700,216],[650,224],[600,220],[572,206],[560,160]],"albany":[[372,62],[470,48],[540,58],[545,92],[520,128],[470,142],[420,132],[382,104]],"hudson":[[382,104],[420,132],[470,142],[520,128],[545,92],[540,58],[560,92],[560,160],[572,206],[600,220],[585,250],[540,232],[492,218],[438,202],[396,176],[382,140]],"longisland":[[676,240],[745,242],[820,238],[848,252],[822,270],[740,280],[695,282],[682,286],[700,262]],"newamsterdam":[[585,250],[600,220],[640,238],[676,240],[700,262],[682,286],[648,292],[620,276],[596,258]],"newjersey":[[585,250],[596,258],[622,276],[652,292],[686,286],[674,320],[655,352],[640,378],[612,322],[618,282]],"susquehanna":[[382,140],[396,176],[438,202],[492,218],[540,232],[585,250],[560,286],[520,306],[478,300],[438,278],[402,240],[378,196]],"lancaster":[[585,250],[560,286],[520,306],[478,300],[470,338],[492,368],[532,374],[562,348],[578,306]],"philadelphia":[[585,250],[618,282],[612,322],[590,355],[532,374],[562,348],[578,306]],"delawarebay":[[532,374],[590,355],[612,322],[630,405],[622,432],[588,430],[588,405],[570,385]],"allegheny":[[378,196],[402,240],[438,278],[478,300],[452,350],[458,415],[478,472],[500,515],[452,545],[408,535],[372,505],[345,450],[332,390],[340,330],[356,262]],"potomac":[[478,300],[470,338],[492,368],[532,374],[548,402],[540,438],[562,472],[545,500],[500,515],[478,472],[458,415],[452,350]],"baltimore":[[532,374],[560,392],[563,425],[540,438],[548,402]],"easternshore":[[588,430],[622,432],[648,452],[652,492],[640,518],[624,522],[608,500],[588,468]],"jamestown":[[540,438],[562,472],[545,500],[500,515],[545,532],[585,525],[600,498],[575,468]],"norfolk":[[500,515],[545,532],[585,525],[600,498],[618,520],[612,552],[560,560],[520,545]],"capefear":[[500,515],[520,545],[560,560],[612,552],[632,582],[618,612],[585,628],[565,625],[530,600],[505,560]],"charleston":[[500,515],[505,560],[530,600],[565,625],[552,645],[545,655],[505,665],[470,640],[455,595],[470,548]],"piedmont":[[500,515],[470,548],[455,595],[470,640],[505,665],[460,690],[415,675],[390,625],[390,575],[408,535],[452,545]],"cherokee":[[408,535],[390,575],[390,625],[415,675],[375,695],[320,685],[300,625],[315,560],[355,525]],"savannah":[[505,665],[545,655],[552,645],[548,678],[535,700],[455,695],[375,695],[415,675],[460,690]]};
+const MAP_LABEL = {"mainecoast":[752,78,["Maine Coast"],0],"boston":[745,130,["Boston"],0],"providence":[690,182,["Providence"],0],"plymouth":[778,204,["Plymouth"],0],"ctriver":[612,150,["Connecticut","River"],0],"albany":[458,92,["Albany"],0],"hudson":[498,182,["Hudson Valley"],0],"longisland":[768,254,["Long Island"],0],"newamsterdam":[640,252,["New","Amsterdam"],0],"newjersey":[642,318,["New Jersey"],0],"susquehanna":[468,248,["Susquehanna"],0],"lancaster":[522,328,["Lancaster"],0],"philadelphia":[576,306,["Philadelphia"],0],"delawarebay":[662,392,["Delaware","Bay"],0],"allegheny":[398,382,["Allegheny","Frontier"],0],"potomac":[498,420,["Potomac"],0],"baltimore":[578,404,["Baltimore"],0],"easternshore":[672,478,["Eastern","Shore"],0],"jamestown":[548,478,["Jamestown"],0],"norfolk":[565,536,["Norfolk"],0],"capefear":[572,584,["Cape Fear"],0],"charleston":[505,588,["Charleston"],0],"piedmont":[435,598,["Piedmont"],0],"cherokee":[352,604,["Upcountry"],0],"savannah":[465,676,["Savannah"],0]};
+const MAP_TOKEN = {"mainecoast":[752,100,6],"boston":[738,148,7],"providence":[690,200,4],"plymouth":[778,222,6],"ctriver":[612,190,6],"albany":[458,114,6],"hudson":[498,204,6],"longisland":[768,274,8],"newamsterdam":[640,282,5],"newjersey":[642,338,5],"susquehanna":[468,270,6],"lancaster":[522,350,6],"philadelphia":[570,326,5],"delawarebay":[600,398,4],"allegheny":[398,424,5],"potomac":[498,444,5],"baltimore":[548,428,4],"easternshore":[618,488,3],"jamestown":[548,498,7],"norfolk":[565,552,6],"capefear":[572,606,5],"charleston":[505,608,7],"piedmont":[435,620,5],"cherokee":[352,630,5],"savannah":[465,692,6]};
+const MAP_REGION_LABEL = {"newengland":[612,24],"middle":[228,148],"pennsylvania":[205,332],"chesapeake":[760,452],"south":[188,612]};
+const MAP_SEA_LANES = [{"pts":[[815,145],[905,220],[850,290],[730,302],[688,288]],"regions":["newengland","middle"]},{"pts":[[724,214],[742,230],[754,242]],"regions":["newengland","middle"]},{"pts":[[688,288],[712,340],[678,392],[634,402]],"regions":["middle","pennsylvania"]},{"pts":[[638,372],[630,398]],"regions":["middle","pennsylvania"]},{"pts":[[563,418],[582,436],[598,452]],"regions":["chesapeake","chesapeake"]},{"pts":[[622,524],[610,518],[602,510]],"regions":["chesapeake","chesapeake"]}];
+const MAP_BACKDROP = {"3":[[0,0],[845,0],[820,95],[785,140],[800,185],[815,235],[645,285],[600,360],[595,430],[588,430],[532,374],[492,368],[470,338],[478,300],[452,350],[458,415],[478,472],[500,515],[452,545],[408,535],[0,535]],"4":[[0,0],[845,0],[820,95],[785,140],[800,185],[815,235],[645,285],[600,360],[600,440],[630,520],[618,520],[612,552],[560,560],[520,545],[500,515],[452,545],[408,535],[0,535]],"5":[[0,0],[845,0],[820,95],[785,140],[800,185],[815,235],[645,285],[600,360],[600,440],[630,540],[600,620],[545,690],[520,760],[0,760]]};
+const MAP_WATER = [{"pts":[[798,168],[838,166],[858,152],[878,170],[872,192],[845,200],[815,185],[788,170]],"region":null},{"pts":[[600,220],[650,224],[700,216],[760,228],[820,238],[745,242],[676,240],[640,238]],"region":null},{"pts":[[612,322],[686,286],[700,320],[690,385],[660,425],[642,405],[630,405],[640,378]],"region":null},{"pts":[[532,374],[570,385],[588,405],[588,430],[588,468],[600,505],[618,528],[638,522],[618,520],[600,498],[575,468],[562,472],[540,438],[563,425],[560,392]],"region":"chesapeake"}];
+const MAP_LAKES = [{"pts":[[238,78],[320,58],[420,56],[472,78],[448,108],[380,126],[292,124],[242,104]],"name":"Lake Ontario","label":[330,92]},{"pts":[[150,192],[240,166],[345,158],[418,176],[392,206],[300,224],[198,222],[152,208]],"name":"Lake Erie","label":[262,194]}];
+const MAP_FLORIDA = [[455,695],[535,700],[555,760],[500,760],[478,722]];
 function mapHTML(game) {
-  // Territories as irregular land shapes (deterministic per territory id)
-  // over a sea, adjacency as faint trails, and every person visible as a
-  // token: filled = owner's people, hollow diamond = minority resident.
   const inPlay = new Set(game.regionsInPlay);
-  const center = tid => [MAP_POS[tid][0] + 59, MAP_POS[tid][1] + 17];
-  const hash = str => { let h = 2166136261; for (const ch of str) { h ^= ch.charCodeAt(0); h = Math.imul(h, 16777619); } return (h >>> 0) / 4294967295; };
-  const blob = tid => {
-    const [cx, cy] = center(tid);
-    const pts = [];
-    const n = 9;
-    for (let k = 0; k < n; k++) {
-      const ang = (k / n) * Math.PI * 2;
-      const wob = 0.82 + 0.36 * hash(tid + ':' + k);
-      pts.push(`${(cx + Math.cos(ang) * 56 * wob).toFixed(1)},${(cy + Math.sin(ang) * 30 * wob).toFixed(1)}`);
-    }
-    return pts.join(' ');
-  };
-  const REGION_FILL = { newengland: '#d9e2c4', middle: '#e6dcbc', pennsylvania: '#d3dfc9', chesapeake: '#ead9b8', south: '#e2d3ae' };
-  let edges = '';
-  const seen = new Set();
-  for (const tid of Object.keys(MAP_POS)) {
-    if (!inPlay.has(D.TERRITORIES[tid].region)) continue;
-    for (const adj of D.TERRITORIES[tid].adj) {
-      if (!MAP_POS[adj] || !inPlay.has(D.TERRITORIES[adj].region)) continue;
-      const key = [tid, adj].sort().join('|');
-      if (seen.has(key)) continue;
-      seen.add(key);
-      const [x1, y1] = center(tid), [x2, y2] = center(adj);
-      edges += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#7d6c46" stroke-width="1.4" stroke-dasharray="3 4" opacity="0.6"/>`;
+  const pts = a => a.map(p => p[0] + ',' + p[1]).join(' ');
+  const REGION_FILL = { newengland: '#d7e3bd', middle: '#e8dcb4', pennsylvania: '#c9dfc0', chesapeake: '#eedcae', south: '#ecd9a0' };
+  const POLICY_NAME = { establishment: 'Establishment', community: 'Congregational Community', toleration: 'Toleration' };
+  let svg = `<rect x="0" y="0" width="1000" height="760" fill="#aec6d1"/>`;
+  // Continent backdrop (interior west/north of the colonies), cropped to
+  // the regions in play so out-of-play regions are not drawn at all.
+  svg += `<polygon points="${pts(MAP_BACKDROP[game.regionsInPlay.length] || MAP_BACKDROP[5])}" fill="#e6dcbf"/>`;
+  for (const w of MAP_WATER) {
+    if (w.region && !inPlay.has(w.region)) continue;
+    svg += `<polygon points="${pts(w.pts)}" fill="#aec6d1"/>`;
+  }
+  for (const lake of MAP_LAKES) {
+    svg += `<polygon points="${pts(lake.pts)}" fill="#aec6d1" stroke="#7d9aa6" stroke-width="2"/>` +
+      `<text x="${lake.label[0]}" y="${lake.label[1]}" font-size="12" font-style="italic" fill="#41606e" text-anchor="middle">${lake.name}</text>`;
+  }
+  if (inPlay.has('south')) {
+    svg += `<polygon points="${pts(MAP_FLORIDA)}" fill="#ddd2ae" stroke="#8a7c5c" stroke-width="2"/>` +
+      `<text x="522" y="740" font-size="12" font-style="italic" fill="#6d5f43" text-anchor="middle">Florida</text>`;
+  }
+  svg += `<text x="905" y="398" font-size="16" font-weight="700" letter-spacing="2" fill="#41606e" text-anchor="middle">ATLANTIC</text>` +
+    `<text x="905" y="420" font-size="16" font-weight="700" letter-spacing="2" fill="#41606e" text-anchor="middle">OCEAN</text>`;
+  // Territory land, coloured by owner.
+  const terrInfo = {};
+  let land = '';
+  for (const rid of game.regionsInPlay) {
+    const unlocked = E.regionUnlocked(game, rid);
+    for (const tid of D.REGION_TERRITORIES[rid]) {
+      const t = game.territories[tid], dt = D.TERRITORIES[tid];
+      let fill = unlocked ? REGION_FILL[rid] : '#c9c2ae', opacity = unlocked ? 1 : 0.55;
+      let own = 0, mins = 0, sub = '', status = 'empty';
+      if (t.settlement) {
+        const st = t.settlement;
+        if (st.owner === 'neutral') {
+          fill = '#9a917e'; own = st.residents.length; sub = 'Frontier';
+          status = `frontier settlement, ${own} residents`;
+        } else {
+          const owner = game.players[st.owner];
+          fill = SEAT_COLORS[st.owner];
+          own = st.residents.filter(r => r.faith === owner.churchId).length;
+          mins = st.residents.length - own;
+          const bld = st.buildings.map(b => ({ farm: 'F', wharf: 'W', church: 'Ch', university: 'U' }[b])).join(' ');
+          sub = `Ctrl ${st.control}${bld ? ' · ' + bld : ''}${st.pressure > 0 ? ` · P${st.pressure}/${E.boilThreshold(game, owner, rid)}` : ''}`;
+          status = `${ptag(owner)} settlement, Control ${st.control}, pressure ${st.pressure}` +
+            (st.buildings.length ? ', buildings: ' + st.buildings.join(', ') : ', no buildings');
+        }
+      } else if (t.camp) {
+        fill = SEAT_COLORS[t.camp.owner]; opacity *= 0.5;
+        own = t.camp.people; mins = (t.camp.guests || []).length;
+        status = `${ptag(game.players[t.camp.owner])} camp, ${own} people` + (mins ? ` + ${mins} minority` : '');
+      }
+      terrInfo[tid] = { own, mins, sub, occupied: !!(t.settlement || t.camp), neutral: !!(t.settlement && t.settlement.owner === 'neutral') };
+      const title = `${dt.name} (${D.REGION_NAMES[rid]})` +
+        (dt.traits.length ? ' · ' + dt.traits.join(', ') : '') + ' — ' + status + (unlocked ? '' : ' · opens Round 5');
+      land += `<polygon points="${pts(MAP_POLY[tid])}" fill="${fill}" fill-opacity="${opacity}"><title>${esc(title)}</title></polygon>`;
+      if (t.camp) land += `<polygon points="${pts(MAP_POLY[tid])}" fill="none" stroke="#33291a" stroke-width="2.4" stroke-dasharray="7 5"/>`;
     }
   }
-  let land = '', labels = '';
+  // Borders derived from shared polygon edges.
+  const edgeMap = new Map();
+  for (const rid of game.regionsInPlay) {
+    for (const tid of D.REGION_TERRITORIES[rid]) {
+      const poly = MAP_POLY[tid];
+      for (let i = 0; i < poly.length; i++) {
+        const a = poly[i], b = poly[(i + 1) % poly.length];
+        const key = [a, b].sort((p, q) => p[0] - q[0] || p[1] - q[1]).map(p => p.join(',')).join('|');
+        if (!edgeMap.has(key)) edgeMap.set(key, { a, b, tids: [] });
+        edgeMap.get(key).tids.push(tid);
+      }
+    }
+  }
+  let borders = '';
+  for (const pass of [0, 1]) {
+    for (const e of edgeMap.values()) {
+      const sameRegion = e.tids.length === 2 && D.TERRITORIES[e.tids[0]].region === D.TERRITORIES[e.tids[1]].region;
+      if ((pass === 0) !== sameRegion) continue;
+      borders += `<line x1="${e.a[0]}" y1="${e.a[1]}" x2="${e.b[0]}" y2="${e.b[1]}" stroke="${sameRegion ? '#7a6a4a' : '#4a3d28'}" stroke-width="${sameRegion ? 1.6 : 3.2}" stroke-linecap="round"/>`;
+    }
+  }
+  // Sea lanes for the adjacencies that cross water.
+  let lanes = '';
+  for (const lane of MAP_SEA_LANES) {
+    if (!inPlay.has(lane.regions[0]) || !inPlay.has(lane.regions[1])) continue;
+    lanes += `<path d="M${lane.pts.map(p => p.join(',')).join(' L')}" fill="none" stroke="#33565f" stroke-width="2" stroke-dasharray="6 5" stroke-linejoin="round" opacity="0.85"/>`;
+  }
+  // Labels, settler tokens (white = owner's people, hollow diamond =
+  // minority resident), and a compact status line.
+  let labels = '';
+  for (const rid of game.regionsInPlay) {
+    const unlocked = E.regionUnlocked(game, rid);
+    for (const tid of D.REGION_TERRITORIES[rid]) {
+      const info = terrInfo[tid];
+      const white = info.occupied && !info.neutral;
+      const textFill = white ? '#ffffff' : '#332b1c';
+      const halo = white ? '#33291a' : '#f4ecd4';
+      const [lx, ly, lines] = MAP_LABEL[tid];
+      labels += `<g opacity="${unlocked ? 1 : 0.55}">`;
+      lines.forEach((line, i) => {
+        labels += `<text x="${lx}" y="${ly + i * 15}" font-size="13" font-weight="700" fill="${textFill}" stroke="${halo}" stroke-width="3" style="paint-order:stroke" text-anchor="middle">${esc(line)}</text>`;
+      });
+      const total = info.own + info.mins;
+      const [tx, ty, perRow] = MAP_TOKEN[tid];
+      if (total) {
+        const shown = Math.min(total, 12);
+        for (let k = 0; k < shown; k++) {
+          const row = Math.floor(k / perRow), col = k % perRow;
+          const cnt = Math.min(perRow, shown - row * perRow);
+          const x = tx - (cnt - 1) * 6.5 + col * 13, y = ty + row * 12;
+          if (k < info.own) labels += `<circle cx="${x}" cy="${y}" r="4.5" fill="${info.neutral ? '#5c5546' : '#ffffff'}" stroke="#33291a" stroke-width="1"/>`;
+          else labels += `<rect x="${x - 3.8}" y="${y - 3.8}" width="7.6" height="7.6" transform="rotate(45 ${x} ${y})" fill="none" stroke="#ffe9a8" stroke-width="2"/>`;
+        }
+        if (total > shown) labels += `<text x="${tx + perRow * 6.5 + 3}" y="${ty + 4}" font-size="11" font-weight="700" fill="${textFill}" stroke="${halo}" stroke-width="3" style="paint-order:stroke">+${total - shown}</text>`;
+      }
+      if (info.sub) {
+        const rows = total ? Math.ceil(Math.min(total, 12) / perRow) : 0;
+        labels += `<text x="${tx}" y="${ty + rows * 12 + 8}" font-size="10.5" fill="${textFill}" stroke="${halo}" stroke-width="3" style="paint-order:stroke" text-anchor="middle">${esc(info.sub)}</text>`;
+      }
+      labels += `</g>`;
+    }
+  }
+  // Region names and covenant badges.
+  let regionLabels = '';
   for (const rid of game.regionsInPlay) {
     const unlocked = E.regionUnlocked(game, rid);
     const cov = E.covenantOf(game, rid);
-    const [lx, ly] = REGION_LABEL_POS[rid];
-    labels += `<text x="${lx}" y="${ly}" font-size="15" font-weight="700" fill="${unlocked ? '#4a3f2a' : '#8a8172'}">${esc(D.REGION_NAMES[rid].toUpperCase())}${unlocked ? '' : ' — OPENS ROUND 5'}</text>`;
+    const [lx, ly] = MAP_REGION_LABEL[rid];
+    regionLabels += `<text x="${lx}" y="${ly}" font-size="16" font-weight="700" letter-spacing="1" fill="${unlocked ? '#4a3f2a' : '#8a8172'}" stroke="#f4ecd4" stroke-width="3" style="paint-order:stroke" text-anchor="middle">${esc(D.REGION_NAMES[rid].toUpperCase())}${unlocked ? '' : ' — OPENS ROUND 5'}</text>`;
     if (cov) {
-      labels += `<circle cx="${lx + 7}" cy="${ly + 11}" r="8" fill="${SEAT_COLORS[cov.holder]}"/><text x="${lx + 7}" y="${ly + 15}" font-size="10" font-weight="700" fill="#ffffff" text-anchor="middle">${cov.policy[0].toUpperCase()}</text><text x="${lx + 19}" y="${ly + 15}" font-size="11" fill="#4a3f2a">${esc(cov.policy)} — ${esc(churchName(game.players[cov.holder].churchId))}</text>`;
-    }
-    for (const tid of D.REGION_TERRITORIES[rid]) {
-      const [cx, cy] = center(tid);
-      const t = game.territories[tid], dt = D.TERRITORIES[tid];
-      let fill = REGION_FILL[rid] || '#e6dcbc', stroke = '#8a7c5c', dash = '';
-      if (!unlocked) fill = '#c9c2ae';
-      let own = 0, mins = 0, sub = '';
-      if (t.settlement) {
-        const st = t.settlement;
-        if (st.owner === 'neutral') { fill = '#9a917e'; own = st.residents.length; sub = 'Frontier settlement'; }
-        else {
-          fill = SEAT_COLORS[st.owner];
-          own = st.residents.filter(r => r.faith === game.players[st.owner].churchId).length;
-          mins = st.residents.length - own;
-          sub = `Control ${st.control}${st.buildings.length ? ' · ' + st.buildings.join(', ') : ''}`;
-        }
-      } else if (t.camp) {
-        fill = SEAT_COLORS[t.camp.owner]; dash = ' stroke-dasharray="5 3"';
-        own = t.camp.people; mins = (t.camp.guests || []).length;
-        sub = 'camp';
-      }
-      const occupied = !!(t.settlement || t.camp);
-      const textFill = occupied && (!t.settlement || t.settlement.owner !== 'neutral') ? '#ffffff' : '#4a3f2a';
-      land += `<g opacity="${unlocked ? '1' : '0.55'}">` +
-        `<polygon points="${blob(tid)}" fill="${fill}" fill-opacity="${t.camp ? '0.5' : occupied ? '0.88' : '0.95'}" stroke="${stroke}" stroke-width="1.6"${dash}/>` +
-        `<text x="${cx}" y="${cy - 6}" font-size="11.5" font-weight="700" fill="${textFill}" text-anchor="middle">${esc(dt.name)}</text>`;
-      // settler tokens: own people filled circles, minorities hollow diamonds
-      const total = own + mins;
-      if (total) {
-        const shown = Math.min(total, 12);
-        const perRow = 6;
-        let tokens = '';
-        for (let k = 0; k < shown; k++) {
-          const tx = cx - (Math.min(shown, perRow) - 1) * 6 + (k % perRow) * 12;
-          const ty = cy + 5 + Math.floor(k / perRow) * 11;
-          if (k < own) tokens += `<circle cx="${tx}" cy="${ty}" r="4" fill="${t.settlement && t.settlement.owner === 'neutral' ? '#5c5546' : '#ffffff'}" stroke="#3a3226" stroke-width="1"/>`;
-          else tokens += `<rect x="${tx - 3.6}" y="${ty - 3.6}" width="7.2" height="7.2" transform="rotate(45 ${tx} ${ty})" fill="none" stroke="#ffe9a8" stroke-width="1.8"/>`;
-        }
-        if (total > shown) tokens += `<text x="${cx + 40}" y="${cy + 16}" font-size="9.5" font-weight="700" fill="${textFill}">+${total - shown}</text>`;
-        land += tokens;
-      }
-      if (sub) land += `<text x="${cx}" y="${cy + 27}" font-size="9" fill="${textFill}" text-anchor="middle">${esc(sub)}</text>`;
-      land += `</g>`;
+      regionLabels += `<circle cx="${lx}" cy="${ly + 20}" r="9" fill="${SEAT_COLORS[cov.holder]}" stroke="#33291a"/>` +
+        `<text x="${lx}" y="${ly + 24}" font-size="11" font-weight="700" fill="#ffffff" text-anchor="middle">${cov.policy[0].toUpperCase()}</text>` +
+        `<text x="${lx + 14}" y="${ly + 24}" font-size="12" fill="#4a3f2a" stroke="#f4ecd4" stroke-width="3" style="paint-order:stroke">${esc(POLICY_NAME[cov.policy])} — ${esc(churchName(game.players[cov.holder].churchId))}</text>`;
     }
   }
-  return `<div class="mapwrap"><svg viewBox="0 0 1000 640" role="img" aria-label="Map of the colonies">` +
-    `<rect x="0" y="0" width="1000" height="640" fill="#b8cdd4"/>` +
-    `<path d="M1000,0 L1000,640 L700,640 Q760,520 720,440 Q690,380 760,320 Q840,250 800,160 Q770,90 850,40 Q920,0 1000,0 Z" fill="#a8c2cc" opacity="0.7"/>` +
-    `<text x="905" y="330" font-size="15" font-style="italic" fill="#4d6a76" transform="rotate(72 905 330)">ATLANTIC OCEAN</text>` +
-    `${land}${edges}${labels}</svg>` +
-    `<div class="small">Land shapes are territories (dashed trails = adjacency). Territory color = owner; dashed outline = a camp. ` +
-    `● white tokens are the owner's people; ◇ hollow diamonds are minority residents living there. The panels below carry the full detail.</div></div>`;
+  return `<div class="mapwrap"><svg viewBox="0 0 1000 760" role="img" aria-label="Map of the colonies">` +
+    `${svg}${land}${borders}${lanes}${labels}${regionLabels}</svg>` +
+    `<div class="small">Territories that share a border are adjacent; dashed lines are sea lanes. ` +
+    `Thick borders are region boundaries and coastline. Territory colour = owner (pale tint = unclaimed, ` +
+    `dashed outline = a camp, grey = opens Round 5). ● white tokens are the owner's people; ◇ hollow ` +
+    `diamonds are minority residents. Ctrl = Control, F/W/Ch/U = farm/wharf/church/university, ` +
+    `P = dissent pressure. Hover a territory for detail; the panels below carry the full state.</div></div>`;
 }
 // ------------------------------------------------------------------ decisions
 function decisionHTML() {
