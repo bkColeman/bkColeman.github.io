@@ -2,9 +2,9 @@ window.CCCModules = window.CCCModules || {};
 window.CCCModules['numbers'] = {
   "actions": {
     "boilSuppressCost": 3,
-    "dutchEndowRate": 3,
-    "dutchRecruitExtra": 1,
-    "endowRate": 4,
+    "dutchEndowRate": 1,
+    "dutchRecruitExtra": 0,
+    "endowRate": 2,
     "endowStep": 2,
     "fundraiseBase": 9,
     "fundraiseEraFactors": {
@@ -12,42 +12,43 @@ window.CCCModules['numbers'] = {
       "2": 0.6666667,
       "3": 0.3333333
     },
-    "governSuppressCost": 3,
-    "nativeTradeYield": 2,
     "recruitCostPerPerson": 2,
-    "separatistFundraisePenalty": 1
+    "separatistFundraisePenalty": 3
   },
   "buildings": {
     "anglicanChurchDiscount": 2,
     "churchCost": 5,
     "farmCost": 3,
-    "foundSettlementCost": 3,
-    "nativePurchaseExtraCost": 4,
+    "foundSettlementCost": 4,
     "universityCost": 10,
     "universityMinResidents": 4,
-    "wharfCost": 4
+    "wharfCost": 4,
+    "catholicUniversityDiscount": 4
   },
   "charters": {
     "bonusTiers": {
       "tier1Rounds1to3": {
-        "company": 5,
-        "royal": 5
+        "company": 3,
+        "royal": 6
       },
       "tier2Rounds4to7": {
-        "company": 4,
-        "royal": 3
+        "company": 3,
+        "royal": 4
       },
       "tier3Rounds8plus": {
-        "company": 2,
-        "royal": 1
+        "company": 1,
+        "royal": 2
       }
     },
-    "companyDividendMin": 1,
-    "companyDividendPerFull10": 2
+    "companyDividendMin": 0,
+    "companyDividendPerFull10": 2,
+    "royalFineCap": 1,
+    "royalGovernDiscount": 0,
+    "companyInvestDiscount": 1
   },
   "compact": {
     "boilAt4": false,
-    "covenantEndgameExtra": 3,
+    "covenantEndgameExtra": 1,
     "draftAnywhere": false,
     "draftFree": false,
     "markerAtSigning": false,
@@ -55,7 +56,7 @@ window.CCCModules['numbers'] = {
     "minusPressure": false,
     "musterExtra": 0,
     "neverCollapse": false,
-    "recruitDiscount": 0,
+    "recruitDiscount": 1,
     "signingBonus": 0,
     "threeCovenants": false,
     "waivePlurality": true,
@@ -64,23 +65,22 @@ window.CCCModules['numbers'] = {
   },
   "draft": {
     "kinCost": 1,
-    "nonKinCost": 1
+    "nonKinCost": 1,
+    "tolerationHolderFree": true
   },
   "endgame": {
     "anglicanUniversityExtra": 1,
-    "catholicConvertedVillageExtra": 1,
-    "communityCap": 4,
+    "communityCap": 2,
     "communityPerSettlement": 1,
-    "convertedVillageEach": 2,
-    "covenantHeldEach": 3,
+    "covenantHeldEach": 2,
     "largestDenominationFirst": 3,
     "largestDenominationSecond": 2,
-    "shelteredDissenterCap": 5,
+    "shelteredDissenterCap": 8,
     "shelteredDissenterEach": 1,
-    "swedishCap": 2,
+    "swedishCap": 1,
     "swedishPerSettlementAbove3": 1,
     "tolerationCap": 5,
-    "tolerationPerShelteredInRegion": 1,
+    "tolerationPerShelteredInRegion": 2,
     "universityEach": 2
   },
   "govern": {
@@ -92,40 +92,35 @@ window.CCCModules['numbers'] = {
     "noCovenantOrTolerationLevel2Multiplier": 2
   },
   "influence": {
-    "church": 2,
-    "firstControl2InRegion": 3,
-    "firstControl3InRegion": 5,
+    "church": 3,
+    "firstControl2InRegion": 2,
+    "firstControl3InRegion": 3,
     "firstSettlementInRegion": 1,
-    "majorityFirst": 1,
+    "majorityFirst": 2,
     "majoritySecond": 1,
-    "nativeAlliance": 2,
     "settlement": 1,
     "trackTrigger": 20,
     "university": 3
-  },
-  "natives": {
-    "allianceProgressThreshold": 3,
-    "conversionProgressThreshold": 6,
-    "seizeImmediatePressure": 2,
-    "villageAdherents": 3
   },
   "passage": {
     "baseCrossingCapacity": 4,
     "capacityUpgradeCost": 5,
     "capacityUpgradeSize": 2,
     "costPerPerson": 3,
-    "minorityPerFull": 4,
-    "separatistFreePassage": 2
+    "minorityPerFull": 8,
+    "separatistFreePassage": 1
   },
   "production": {
-    "dutchWharfBonus": 1,
+    "dutchWharfBonus": 2,
     "farmYield": 4,
-    "nativeAllianceHarvestYield": 3,
     "quakerSoleWharfBonus": 2,
-    "swedishFarmBonus": 1,
-    "wharfYield": 5
+    "swedishFarmBonus": 0,
+    "wharfYield": 5,
+    "taxResidentCap": 3,
+    "tolerationHarvestBonus": 5,
+    "companyWharfBonus": 1
   },
-  "rulesVersion": "spec-2.2-playtest1",
+  "rulesVersion": "simplification-1",
   "start": {
     "homeCapacity": 8,
     "homePeople": 3,
@@ -133,11 +128,15 @@ window.CCCModules['numbers'] = {
     "money": 14,
     "tableauSlots": 6
   },
-  "version": "numbers-1.3.2",
+  "version": "numbers-1.4.0",
   "winter": {
-    "catholicEstablishmentExtraPerSettlement": 1,
+    "catholicEstablishmentExtraPerSettlement": 0,
     "feedingCostPerPerson": 1,
     "starvingTimeMultiplier": 2
+  },
+  "rules": {
+    "communityConvertThreshold": 2,
+    "covenantTiedOk": true,
+    "establishmentHolderPressure": 0
   }
-}
-;
+};
