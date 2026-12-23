@@ -4,70 +4,106 @@ window.CCCModules['bots'] = (function () {
   const exports = module.exports;
   function require(name) { return window.CCCModules[String(name).replace(/^\.\//, '')]; }
 'use strict';
-// Bot policies for smoke testing. Bots only need to be competent enough to
-// exercise the rules, not optimal. One parameterized heuristic skeleton with
-// personality knobs, plus a pure Random floor bot.
-// Policy interface used by the engine:
-//   planActions(game, p) -> [intents]   (<= markers, voyage last if present)
-//   chooseCharter(game, p) -> 'company'|'royal'|'compact'
-//   chooseBoil(game, p, ctx) -> 'expel'|'suppress'|'standdown'
-//   chooseDraft(game, p, poolFaiths, regionId) -> index | null
-//   chooseCovenant(game, p, regionId) -> policy | null
+// Bot policies for the LEANER-AMERICA experiment. Same parameterized
+// heuristic skeleton as shipped bots.js, adapted to the presence model:
+//  - claim territories by getting 2+ of your people there (voyage loads,
+//    migrate pairs); never migrate a claimed territory below 2 owned
+//  - build/govern/mission only in claimed territories
+//  - no Trade/Endow: spare money goes to buildings and late Govern
+//    (endgame Control points); leftover converts at £5=1 automatically
+//  - toleration personality drafts non-kin eagerly (sheltering Influence)
+//  - economist archetype DIES with Trade; replaced by 'planter'
+//    (Company money engine -> farms/churches/universities)
+// V5: claim rule is 2+ people OR 1 person + own building (bot migration
+// discipline unchanged: never migrate a claimed territory below 2 owned,
+// which satisfies the claim under both branches). Bots buy crossing
+// capacity when an expedition minimum exceeds base capacity (2p lever).
 const D = require('./data');
 const E = require('./engine');
 
-function mySpots(game, p) {
-  const out = [];
-  for (const t of Object.values(game.territories)) {
-    if (t.settlement && t.settlement.owner === p.id) out.push({ terr: t.id, region: t.region, settlement: t.settlement });
-    else if (t.camp && t.camp.owner === p.id) out.push({ terr: t.id, region: t.region, camp: t.camp });
-  }
-  return out;
+const myClaimed = (game, p) => E.claimedBy(game, p.id);
+function myPresence(game, p) {
+  return Object.values(game.territories).filter(t => t.claim === null && E.ownedIn(t, p.id) > 0);
 }
-const mySettlements = (game, p) => mySpots(game, p).filter(s => s.settlement);
-const myCamps = (game, p) => mySpots(game, p).filter(s => s.camp);
-function emptyLanding(game, regionId) {
+function unclaimedLanding(game, regionId) {
   return D.REGION_TERRITORIES[regionId].filter(id => {
     const t = game.territories[id];
-    return !t.settlement && !t.camp && D.TERRITORIES[id].traits.includes('landing');
+    return t.claim === null && D.TERRITORIES[id].traits.includes('landing');
   });
 }
-function minoritiesOf(p, s) { return s.residents.filter(r => r.faith !== p.churchId).length; }
-
-// Feeding-competence helpers (playtest fix): what the coming Winter will
-// charge this player for the people currently in America, per territory.
-// Camps always bill; settlements bill unless a staffed farm feeds them.
-// (At plan time the Starving Time is never pending — it is set by a landing
-// later in the round and priced into voyage planning separately.)
-function territoryFoodBill(game, p, cfg, t) {
-  const rate = cfg.winter.feedingCostPerPerson;
-  const billFor = (count, farmFed) => {
-    if (farmFed) return 0;
-    let billable = count;
-    if (p.churchId === 'swedish') billable -= Math.floor(count / 3); // every 3rd eats free
-    return billable * rate;
-  };
-  if (t.camp && t.camp.owner === p.id) {
-    return billFor(t.camp.people + (t.camp.guests ? t.camp.guests.length : 0), false);
-  }
-  const s = t.settlement;
-  if (s && s.owner === p.id) return billFor(s.residents.length, E.staffed(game, s, 'farm'));
-  return 0;
+const minoritiesOf = (p, t) => t.residents.filter(r => r.faith !== p.churchId).length;
+// V4 mission reach: eligible targets in a territory (engine definition),
+// minus sheltered drafted residents in your own Toleration region (bots
+// don't convert away their prosperity income).
+function missionTargets(game, p, t) {
+  const cov = E.covenantOf(game, t.region);
+  const ownTol = cov && cov.policy === 'toleration' && cov.holder === p.id;
+  return E.missionTargetsIn(game, p, t).filter(r => !(ownTol && r.drafted));
 }
-function foodBillByTerritory(game, p, cfg) {
-  const out = {};
-  for (const t of Object.values(game.territories)) {
-    const b = territoryFoodBill(game, p, cfg, t);
-    if (b > 0) out[t.id] = b;
+function bestMission(game, p, claimed) {
+  let best = null;
+  for (const t of claimed) {
+    const hasSender = E.staffed(game, t, 'church') || E.staffed(game, t, 'university') || E.eraOf(game.round) === 3;
+    if (!hasSender) continue;
+    for (const id of [t.id, ...D.TERRITORIES[t.id].adj]) {
+      const x = game.territories[id];
+      const n = missionTargets(game, p, x).length;
+      if (!n) continue;
+      // prefer own claim, then unclaimed (natives/frontier), then rival claim
+      const rank = x.claim === p.id ? 0 : x.claim === null ? 1 : 2;
+      const score = rank * 10 - n;
+      if (!best || score < best.score) best = { from: t.id, target: x.id, n, score };
+    }
   }
-  return out;
+  return best;
+}
+
+// Feeding-competence: coming Winter's bill. Claimed territory: owner feeds
+// all residents unless staffed farm. Unclaimed: own people only.
+function foodBill(game, p, cfg) {
+  const starving = p.starvingRound === game.round;
+  const rate = cfg.winter.feedingCostPerPerson * (starving ? cfg.winter.starvingTimeMultiplier : 1);
+  let bill = 0;
+  for (const t of Object.values(game.territories)) {
+    const swedishTrim = (count) => p.churchId === 'swedish' ? count - Math.floor(count / 3) : count;
+    if (t.claim === p.id) {
+      if (starving || !E.staffed(game, t, 'farm')) bill += swedishTrim(t.residents.length) * rate;
+    } else if (t.claim === null) {
+      const mine = E.ownedIn(t, p.id);
+      if (mine) bill += swedishTrim(mine) * rate;
+    }
+  }
+  return bill;
 }
 
 function heuristic(P) {
   return {
     name: P.name,
     chooseCharter: () => P.charter,
-    chooseCovenant: () => P.covenant,
+    chooseCovenant(game, p, regionId) {
+      if (P.covenant === 'community' || P.covenant === 'toleration') return P.covenant;
+      // V5 bot adaptation (documented, not a rule): Establishment-leaning
+      // archetypes with a congregational regional profile — 2+ of their
+      // Churches in the region — take Community when offered: its
+      // church-conversion + endgame math fits that board. (A minority-
+      // presence conjunct was tried first and never fired: church-heavy
+      // bots convert their own minorities away.) Only the missionary
+      // chose Community before, which capped the policy at ~0.3
+      // sets/game regardless of its rules package.
+      if (P.communityIfChurches && regionId) {
+        const mine = E.claimedInRegion(game, p.id, regionId);
+        const churches = mine.filter(t => t.buildings.includes('church')).length;
+        if (churches >= P.communityIfChurches) return 'community';
+      }
+      // Compact archetypes set covenants early via the charter's waivers,
+      // long before a 2-church profile exists; for them the trigger is
+      // the charter itself (self-governing congregations) + any church.
+      if (P.communityIfCompact && regionId && p.charter === 'compact') {
+        const mine = E.claimedInRegion(game, p.id, regionId);
+        if (mine.some(t => t.buildings.includes('church'))) return 'community';
+      }
+      return P.covenant;
+    },
     chooseBoil(game, p, ctx) {
       if (P.boil === 'suppress' && ctx.canDepart && p.money >= 8) return 'suppress';
       if (ctx.canDepart) return 'expel';
@@ -75,23 +111,22 @@ function heuristic(P) {
     },
     chooseDraft(game, p, pool, regionId) {
       const cfg = game.cfg;
+      const holdsToleration = Object.values(p.covenants).includes('toleration');
       let best = null;
       for (let i = 0; i < pool.length; i++) {
         const kin = pool[i] === p.churchId;
-        const cost = E.costs.draftCost(cfg, p, pool[i]);
-        if (p.money < cost + 1) continue;
-        if (kin) return i; // kin first, always
-        if (P.draftNonKin && best === null) best = i;
-        // Stage-2 bot-competence fix (documented in BALANCE_REPORT): any bot
-        // with a settlement in the region will house a non-kin exile when it
-        // can keep a small reserve — a drafted person staffs and produces,
-        // and stage 1 showed the draft funnel nearly inert without this.
-        // (Reserve is 2, not 4: the draft runs after Winter feeding, when
-        // purses are at their emptiest.)
+        const cost = E.costs.draftCost(cfg, p, pool[i], game, regionId);
+        if (p.money < cost) continue;
+        // Toleration holder: a sheltered non-kin dissenter is Influence now
+        // plus endgame sheltered points — take non-kin before kin.
+        if (holdsToleration && !kin && myClaimed(game, p).length) return i;
+        if (kin) return i; // kin first, otherwise
+        // Toleration build: non-kin dissenters are Influence (sheltering).
+        if ((holdsToleration || P.draftNonKin) && best === null && myClaimed(game, p).length) best = i;
         if (best === null && p.money - cost >= 2) {
           const hasLocal = regionId === null
-            ? mySettlements(game, p).length > 0
-            : mySettlements(game, p).some(s => s.region === regionId);
+            ? myClaimed(game, p).length > 0
+            : E.claimedInRegion(game, p.id, regionId).length > 0;
           if (hasLocal) best = i;
         }
       }
@@ -101,74 +136,50 @@ function heuristic(P) {
       const cfg = game.cfg;
       const intents = [];
       let money = p.money;
-      // Action split (simplification package): 2 Europe actions before
-      // landing; 1 Europe + 2 America from the round after landing. Each
-      // action at most once per round. push() enforces both.
       const allot = E.actionAllotment(p);
       const slotsLeft = { europe: allot.europe, america: allot.america };
       const usedActions = new Set();
       const continentOf = a => E.EUROPE_ACTIONS.includes(a) ? 'europe' : 'america';
-      const spots = mySpots(game, p);
-      const settlements = spots.filter(s => s.settlement);
-      const camps = spots.filter(s => s.camp);
-      // ---- feeding competence (playtest fix) ------------------------------
-      // Reserve the coming Winter's food bill (plus charter obligations)
-      // before any optional spending: a bot should never end a round
-      // planning to starve while a legal alternative exists. Obligations
-      // are collected in the same Winter, before feeding.
-      const billByTerr = foodBillByTerritory(game, p, cfg);
-      let foodReserve = Object.values(billByTerr).reduce((a, b) => a + b, 0);
-      // Harvest income lands BEFORE Winter feeding, and its yields are
-      // deterministic — net it against the bill so the reserve reflects
-      // what the treasury actually has to cover out of pocket.
+      const claimed = myClaimed(game, p);
+      const presence = myPresence(game, p);
+      // ---- feeding competence -------------------------------------------
+      let foodReserve = foodBill(game, p, cfg);
       let harvestExpected = 0;
-      for (const s of settlements) {
-        if (E.staffed(game, s.settlement, 'farm')) harvestExpected += cfg.production.farmYield;
-        if (E.staffed(game, s.settlement, 'wharf')) harvestExpected += cfg.production.wharfYield;
-        const cov = E.covenantOf(game, s.region);
+      for (const t of claimed) {
+        if (E.staffed(game, t, 'farm')) {
+          harvestExpected += cfg.production.farmYield + (p.charter === 'company' ? (cfg.production.companyFarmBonus || 0) : 0);
+        }
+        const cov = E.covenantOf(game, t.region);
         if (cov && cov.policy === 'establishment' && cov.holder === p.id) {
-          harvestExpected += s.settlement.control * Math.min(s.settlement.residents.length, cfg.production.taxResidentCap || 999); // Establishment tax
+          harvestExpected += t.control * Math.min(t.residents.length, cfg.production.taxResidentCap || 999);
+        }
+        if (cov && cov.policy === 'toleration' && cov.holder === p.id) {
+          harvestExpected += cfg.production.tolerationHarvestBonus || 0;
         }
       }
-      // The packet boat's settler arrives at Harvest and eats this Winter.
-      if (p.hasLanded && spots.length) {
-        const first = spots[0];
-        if (first.camp || !E.staffed(game, first.settlement, 'farm')) foodReserve += cfg.winter.feedingCostPerPerson;
+      if (p.hasLanded && claimed.length && !claimed.some(t => E.staffed(game, t, 'farm'))) {
+        foodReserve += cfg.winter.feedingCostPerPerson; // packet settler eats
       }
       const effCharter = p.charter || P.charter;
       let royalFine = 0;
       if (effCharter === 'royal') {
-        const totalControl = settlements.reduce((n, s) => n + s.settlement.control, 0);
-        royalFine = Math.min(cfg.charters.royalFineCap != null ? cfg.charters.royalFineCap : 999, Math.max(0, settlements.length - totalControl));
+        const totalControl = claimed.reduce((n, t) => n + t.control, 0);
+        royalFine = Math.min(cfg.charters.royalFineCap != null ? cfg.charters.royalFineCap : 999, Math.max(0, claimed.length - totalControl));
       }
-      const campReady = camps.some(c => (c.camp.people + (c.camp.guests ? c.camp.guests.length : 0)) >= 2 && c.camp.arrivedRound !== game.round);
       const americaEssentialReserve =
-        (campReady ? cfg.buildings.foundSettlementCost : 0) +
-        (settlements.some(x => !E.staffed(game, x.settlement, 'farm')) ? cfg.buildings.farmCost : 0);
+        (claimed.some(t => !t.buildings.includes('farm')) ? cfg.buildings.farmCost : 0);
       const floorNow = () => Math.max(0, foodReserve - harvestExpected) + royalFine + americaEssentialReserve +
         (effCharter === 'company'
           ? Math.max(cfg.charters.companyDividendMin, Math.floor(Math.max(0, money) / 10) * cfg.charters.companyDividendPerFull10)
           : 0);
-      // If a crossing is likely this round, pre-reserve the arrivals' food
-      // too (Starving Time rates on a first landing) so earlier steps in
-      // this same plan cannot spend the food money.
-      const expectingVoyage = game.round >= P.sailNotBefore && p.home >= P.sailAtHome && !camps.length;
-      if (expectingVoyage) {
-        const n = Math.min(p.home, E.crossingCapacity(game, p));
-        foodReserve += n * cfg.winter.feedingCostPerPerson * (p.hasLanded ? 1 : cfg.winter.starvingTimeMultiplier);
-      }
       const push = (intent, estCost = 0, opts = {}) => {
         const continent = continentOf(intent.action);
         if (slotsLeft[continent] <= 0 || usedActions.has(intent.action)) return false;
         if (estCost > 0 && !opts.essential && money - estCost < floorNow()) return false;
-        // While the treasury cannot cover the coming Winter, actions go to
-        // earning, not to free actions (missions, migrates) that leave the
-        // bill unpaid — starving by choice is never the plan.
         if (estCost === 0 && !opts.essential && intent.action !== 'fundraise' && money < floorNow()) return false;
         intents.push(intent); money -= estCost;
         slotsLeft[continent]--; usedActions.add(intent.action);
         if (intent.action === 'govern') royalFine = Math.max(0, royalFine - 1);
-        if (intent.action === 'build' && intent.kind === 'found') royalFine += 1;
         return true;
       };
       const canAfford = (c) => money >= c;
@@ -177,34 +188,32 @@ function heuristic(P) {
         if (p.churchId === 'separatist') y -= cfg.actions.separatistFundraisePenalty;
         return Math.max(0, y);
       };
-      const endowPrice = p.churchId === 'dutch' ? cfg.actions.dutchEndowRate : ((p.charter || P.charter) === 'company' && cfg.actions.companyEndowRate != null ? cfg.actions.companyEndowRate : cfg.actions.endowRate);
 
-      // ---- Europe first (shadow money: Europe resolves before America) ---
-      // Non-voyage Europe actions are planned before the Voyage so their
-      // yield (money, recruits, capacity) counts toward the crossing.
+      // ---- Europe first ---------------------------------------------------
       let homeShadow = p.home;
       const europeCandidates = () => {
         const cands = [];
+        if (voyagePlan && voyagePlan.needsFundraise) cands.push('fundraise');
         if (money < floorNow()) cands.push('fundraise');
-        if (!p.hasLanded && p.home >= P.sailAtHome && money < this._fundsNeeded(game, p, P)) cands.push('fundraise');
+        if (!p.hasLanded && !voyagePlan && p.home >= this._minLoad(game, p, P)) cands.push('fundraise');
         if (homeShadow <= 2 && money > E.costs.recruitPerPerson(cfg, p) * 2 + (p.hasLanded ? 6 : 0)) cands.push('recruit');
+        if (E.eraOf(game.round) >= 2 && homeShadow <= 3 && money > 10) cands.push('recruit'); // capped yield, still fills ships
         if (money < P.fundraiseBelow * [0, 1, 0.75, 0.45][E.eraOf(game.round)]) cands.push('fundraise');
-        if (P.investBias > 0 && game.rng.next() < P.investBias && p.row.length && p.tableau.length < cfg.start.tableauSlots) cands.push('invest');
+        if (P.investBias > 0 && money >= 14 && game.rng.next() < P.investBias && p.row.length && p.tableau.length < cfg.start.tableauSlots) cands.push('invest');
         if (homeShadow < cfg.start.homeCapacity - 1 && canAfford(E.costs.recruitPerPerson(cfg, p) * 2 + P.reserve)) cands.push('recruit');
         cands.push('fundraise');
         return cands;
       };
       const doEuropeAction = (action) => {
-        if (action === 'fundraise') {
-          if (push({ action: 'fundraise' }, -fundraiseYield())) { money += 0; return true; }
-          return false;
-        }
+        if (action === 'fundraise') return push({ action: 'fundraise' }, -fundraiseYield());
         if (action === 'recruit') {
-          const per = E.costs.recruitPerPerson(cfg, p);
-          const count = Math.min(2, cfg.start.homeCapacity - homeShadow);
+          const era = E.eraOf(game.round);
+          const cap = era >= 2 && cfg.actions.recruitCapEra2Plus != null ? cfg.actions.recruitCapEra2Plus : 99;
+          const per = era >= 2 && cfg.actions.recruitCostEra2Plus != null ? cfg.actions.recruitCostEra2Plus : E.costs.recruitPerPerson(cfg, p);
+          const count = Math.min(2, cap, cfg.start.homeCapacity - homeShadow);
           if (count <= 0) return false;
           if (push({ action: 'recruit', count }, per * count)) {
-            homeShadow += count + (p.churchId === 'puritan' ? 1 : 0);
+            homeShadow += Math.min(count + (p.churchId === 'puritan' ? 1 : 0), cap);
             return true;
           }
           return false;
@@ -216,8 +225,15 @@ function heuristic(P) {
         }
         return false;
       };
-      const wantsVoyage = this._wantsVoyage(game, p, P);
-      // Reserve one Europe slot for the Voyage if a crossing is on.
+      const voyagePlan = this._voyagePlan(game, p, P, Math.max(0, foodReserve - harvestExpected) + royalFine);
+      const wantsVoyage = !!voyagePlan;
+      // V5: if the first-expedition minimum exceeds current crossing
+      // capacity (2p lever: minimum 5 > capacity 4), buy capacity first
+      // or no voyage can ever sail.
+      if (!p.hasLanded && (cfg.passage.firstVoyageMinPeople || 0) > E.crossingCapacity(game, p)
+          && slotsLeft.europe > 0 && money >= cfg.passage.capacityUpgradeCost) {
+        push({ action: 'invest', mode: 'capacity' }, cfg.passage.capacityUpgradeCost, { essential: true });
+      }
       let europeGuard = 0;
       while (slotsLeft.europe > (wantsVoyage ? 1 : 0) && europeGuard++ < 4) {
         const before = intents.length;
@@ -227,20 +243,16 @@ function heuristic(P) {
         }
         if (intents.length === before) break;
       }
-      // The Voyage itself: load capped by what the player can feed
-      // (passage + reserve + arrivals' food, Starving Time rates on a
-      // first landing, plus the founding cost).
       if (wantsVoyage && slotsLeft.europe > 0) {
         const target = this._voyageTarget(game, p, P);
         if (target) {
-          const people = this._affordableLoad(game, p, P, money, homeShadow, foodReserve + royalFine, p.firstVoyageDone);
-          if (people > 0 && push({ action: 'voyage', target, people }, this._passageFor(game, p, P, people, p.firstVoyageDone), { essential: true })) {
+          const people = this._affordableLoad(game, p, P, money, homeShadow,
+            Math.max(0, foodReserve - harvestExpected) + royalFine + P.sailBuffer);
+          if (people > 0 && push({ action: 'voyage', target, people }, this._passageFor(game, p, P, people), { essential: true })) {
             homeShadow -= people;
           }
         }
       }
-      // Any Europe slot still free (voyage declined at load time) gets a
-      // fallback Europe action rather than going to waste.
       europeGuard = 0;
       while (slotsLeft.europe > 0 && europeGuard++ < 4) {
         const before = intents.length;
@@ -251,205 +263,199 @@ function heuristic(P) {
         if (intents.length === before) break;
       }
 
-      // ---- America (2 actions, sequenced) --------------------------------
-      // 1) Found settlements from ready camps. Feeding competence: never
-      //    found a SECOND settlement while an existing one has no staffed
-      //    farm — the farm comes first.
-      const anyUnfedSettlement = settlements.some(s => !E.staffed(game, s.settlement, 'farm'));
-      for (const c of camps) {
-        const total = c.camp.people + (c.camp.guests ? c.camp.guests.length : 0);
-        if (total >= 2 && c.camp.arrivedRound !== game.round && canAfford(cfg.buildings.foundSettlementCost)) {
-          if (settlements.length >= 1 && anyUnfedSettlement) continue;
-          push({ action: 'build', kind: 'found', territory: c.terr }, cfg.buildings.foundSettlementCost, { essential: true });
-        }
-      }
-      // 2) Spread: migrate 2 residents to an empty neighbouring territory
-      //    and found there the same round (sequenced plans; uses both
-      //    America actions).
-      if (P.spread && slotsLeft.america >= 2 && !usedActions.has('build') && !anyUnfedSettlement) {
-        for (const s of settlements) {
-          if (s.settlement.residents.length < 4) continue;
-          const dest = Object.keys(D.TERRITORIES).find(id => {
-            const t = game.territories[id];
-            return !t.settlement && !t.camp && t.region === s.region &&
-              E.distance(game, s.terr, id) <= 2;
-          });
-          if (dest && !camps.length) {
-            const sourceFed = E.staffed(game, s.settlement, 'farm');
-            if (push({ action: 'migrate', moves: [{ from: s.terr, to: dest, count: 2 }] })) {
-              if (sourceFed) foodReserve += 2 * cfg.winter.feedingCostPerPerson;
-              push({ action: 'build', kind: 'found', territory: dest }, cfg.buildings.foundSettlementCost, { essential: true });
+      // ---- America ---------------------------------------------------------
+      const anyUnfedClaimed = claimed.some(t => !E.staffed(game, t, 'farm'));
+      // 1) Spread-claim: migrate 2 from a claimed territory that keeps its
+      //    claim (owned >= 4) into an unclaimed territory, claiming it; build
+      //    a farm there the same round if slots/money allow (sequenced).
+      if (P.spread && slotsLeft.america >= 1 && !usedActions.has('migrate') && !anyUnfedClaimed) {
+        outer:
+        for (const src of [...claimed].sort((a, b) => E.ownedIn(b, p.id) - E.ownedIn(a, p.id))) {
+          if (E.ownedIn(src, p.id) < 4) continue;
+          const dests = Object.values(game.territories)
+            .filter(t => t.claim === null && E.regionUnlocked(game, t.region) && E.distance(game, src.id, t.id) <= 2)
+            .sort((a, b) => {
+              const score = (t) => (E.claimedInRegion(game, p.id, t.region).length < 2 ? 0 : 2)
+                + (D.TERRITORIES[t.id].traits.includes('refuge') ? 0 : 1);
+              return score(a) - score(b);
+            });
+          for (const dest of dests) {
+            if (push({ action: 'migrate', moves: [{ from: src.id, to: dest.id, count: 2 }] })) {
+              if (E.staffed(game, src, 'farm')) foodReserve += 2 * cfg.winter.feedingCostPerPerson;
+              const farmCost = E.costs.buildCost(cfg, p, 'farm');
+              if (!dest.buildings.includes('farm') && canAfford(farmCost)) {
+                push({ action: 'build', kind: 'building', territory: dest.id, building: 'farm' }, farmCost, { essential: true });
+              }
+              break outer;
             }
-            break;
           }
         }
       }
-      // 3) Farm first everywhere (a settlement without one is a feeding
-      //    liability; the farm deletes its food bill, so it may spend into
-      //    the reserve).
-      for (const s of settlements) {
-        if (s.settlement.buildings.includes('farm')) continue;
-        const cost = E.costs.buildCost(cfg, p, 'farm');
-        if (canAfford(cost) && push({ action: 'build', kind: 'building', territory: s.terr, building: 'farm' }, cost, { essential: true })) {
-          foodReserve -= (billByTerr[s.terr] || 0);
+      // 2) Claim completion: one more person into a presence territory.
+      if (slotsLeft.america > 0 && !usedActions.has('migrate') && presence.length) {
+        for (const dest of presence) {
+          const src = claimed.find(t => E.ownedIn(t, p.id) >= 3 && E.distance(game, t.id, dest.id) <= 2);
+          if (src && push({ action: 'migrate', moves: [{ from: src.id, to: dest.id, count: 1 }] })) break;
         }
-        break; // Build is once per round now
+      }
+      // 3) Farm first in claimed territories lacking one (essential).
+      if (!usedActions.has('build')) {
+        for (const t of claimed) {
+          if (t.buildings.includes('farm')) continue;
+          const cost = E.costs.buildCost(cfg, p, 'farm');
+          if (canAfford(cost) && push({ action: 'build', kind: 'building', territory: t.id, building: 'farm' }, cost, { essential: true })) {
+            // farm deletes this territory's food bill (unless Starving Time)
+            if (p.starvingRound !== game.round) {
+              let billable = t.residents.length;
+              if (p.churchId === 'swedish') billable -= Math.floor(billable / 3);
+              foodReserve = Math.max(0, foodReserve - billable * cfg.winter.feedingCostPerPerson);
+            }
+          }
+          break;
+        }
       }
       // 4) Govern (control personalities) before optional buildings.
-      if (P.govern) {
-        for (const s of settlements) {
-          const target = s.settlement.control + 1;
-          if (target > E.controlCeiling(game, p, s.region)) continue;
-          const cost = E.costs.governCost(cfg, p, s.region, target);
-          if (canAfford(cost + P.reserve) && push({ action: 'govern', mode: 'raise', territory: s.terr }, cost)) break;
-        }
-      }
-      // 5) Missions (missionary personalities): convert minorities at home
-      //    or in an adjacent own settlement. No natives anymore — the
-      //    missionary engine is conversion + adherent majorities.
-      if (P.mission) {
-        for (const s of settlements) {
-          const hasSender = s.settlement.buildings.includes('church') || s.settlement.buildings.includes('university') || era3(game);
-          if (!hasSender) continue;
-          const targets = [s.terr, ...D.TERRITORIES[s.terr].adj]
-            .map(id => ({ id, t: game.territories[id] }))
-            .filter(x => x.t.settlement && x.t.settlement.owner === p.id && minoritiesOf(p, x.t.settlement) > 0)
-            .sort((a, b) => minoritiesOf(p, b.t.settlement) - minoritiesOf(p, a.t.settlement));
-          if (targets.length && push({ action: 'mission', from: s.terr, target: targets[0].id, targetType: 'residents' })) break;
-        }
-      }
-      // 6) Remaining buildings in personality order (Build once/round).
+      if (P.govern) this._tryGovern(game, p, P, claimed, push, canAfford, () => money, 99);
+      // 5) Missions (missionary personalities).
+      if (P.mission) this._tryMission(game, p, claimed, push);
+      // 6) Remaining buildings in personality order.
       if (!usedActions.has('build')) {
         for (const b of P.buildOrder) {
           if (b === 'farm') continue;
           let done = false;
-          for (const s of settlements) {
-            if (s.settlement.buildings.includes(b)) continue;
-            if (b === 'university' && (!s.settlement.buildings.includes('church') || s.settlement.residents.length < cfg.buildings.universityMinResidents)) continue;
+          for (const t of claimed) {
+            if (t.buildings.includes(b)) continue;
+            if (b === 'university' && (E.eraOf(game.round) < 2 || !t.buildings.includes('church') || t.residents.length < cfg.buildings.universityMinResidents)) continue;
             const cost = E.costs.buildCost(cfg, p, b);
-            if (canAfford(cost + P.reserve) && push({ action: 'build', kind: 'building', territory: s.terr, building: b }, cost)) { done = true; break; }
+            if (canAfford(cost + P.reserve + (b === 'university' ? 2 : 0)) && push({ action: 'build', kind: 'building', territory: t.id, building: b }, cost)) { done = true; break; }
           }
           if (done) break;
         }
       }
-      // 7) Endow spare money (economist early, everyone eventually:
-      //    hoarded money is worth nothing at the Charter Review). Trade is
-      //    an America action and buys one point per round now.
-      if (money > (P.endow ? 14 : 30) && game.round >= (P.endow ? 6 : 10)) {
-        push({ action: 'trade', mode: 'endow', amount: endowPrice }, endowPrice);
-      }
-      // 7b) Light mission: anyone with a staffed Church/University and 2+
-      //     minority residents converts rather than letting pressure build.
+      // 7) Light mission: V4 reach + recruit cap make conversion the cheap
+      //    growth path Era 2+; anyone converts a reachable target then.
       if (slotsLeft.america > 0 && !usedActions.has('mission')) {
-        for (const s of settlements) {
-          const hasSender = s.settlement.buildings.includes('church') || s.settlement.buildings.includes('university') || era3(game);
-          if (hasSender && minoritiesOf(p, s.settlement) >= 2) {
-            push({ action: 'mission', from: s.terr, target: s.terr, targetType: 'residents' });
-            break;
-          }
-        }
+        const bm = bestMission(game, p, claimed);
+        const need = E.eraOf(game.round) >= 2 ? 1 : 2;
+        if (bm && bm.n >= need) push({ action: 'mission', from: bm.from, target: bm.target });
       }
-      // 8) Light Govern for everyone when rich: Control is where tax,
-      //    pressure and covenant drama come from. Govern the most populous
-      //    settlement first (tax and conversion-by-pressure scale with
-      //    residents).
+      // 8) Light Govern when rich; in Era 3 govern for endgame Control points.
       if (slotsLeft.america > 0 && !usedActions.has('govern')) {
-        const byResidents = [...settlements].sort((a, b) => b.settlement.residents.length - a.settlement.residents.length);
-        for (const s of byResidents) {
-          if (s.settlement.control >= 2) continue;
-          const target = s.settlement.control + 1;
-          if (target > E.controlCeiling(game, p, s.region)) continue;
-          const cost = E.costs.governCost(cfg, p, s.region, target);
-          if (money > cost + 4) { push({ action: 'govern', mode: 'raise', territory: s.terr }, cost); break; }
-        }
+        const era3 = E.eraOf(game.round) === 3;
+        this._tryGovern(game, p, P, claimed, push, canAfford, () => money, era3 ? 99 : 2);
       }
-      // 9) Late endow with any America slot still free.
-      if (slotsLeft.america > 0 && money > (P.endow ? 18 : 34) && game.round >= (P.endow ? 7 : 11)) {
-        push({ action: 'trade', mode: 'endow', amount: endowPrice }, endowPrice);
+      // 9) Reinforce: move people from the largest claimed territory to a
+      //    claimed territory that is thin (staffing / claim safety).
+      if (slotsLeft.america > 0 && !usedActions.has('migrate') && claimed.length >= 2) {
+        const byOwned = [...claimed].sort((a, b) => E.ownedIn(b, p.id) - E.ownedIn(a, p.id));
+        const src = byOwned[0], dst = byOwned[byOwned.length - 1];
+        if (src !== dst && E.ownedIn(src, p.id) >= 5 && E.ownedIn(dst, p.id) <= 2 &&
+            E.distance(game, src.id, dst.id) <= 2) {
+          push({ action: 'migrate', moves: [{ from: src.id, to: dst.id, count: 2 }] });
+        }
       }
       return intents;
+    },
+    _tryGovern(game, p, P, claimed, push, canAfford, moneyNow, maxLevel) {
+      const byResidents = [...claimed].sort((a, b) => b.residents.length - a.residents.length);
+      for (const t of byResidents) {
+        const target = t.control + 1;
+        if (target > Math.min(maxLevel, E.controlCeiling(game, p, t.region))) continue;
+        const cost = E.costs.governCost(game.cfg, p, t.region, target);
+        if (canAfford(cost + P.reserve) && moneyNow() > cost + 2) {
+          if (push({ action: 'govern', mode: 'raise', territory: t.id }, cost)) return true;
+        }
+      }
+      return false;
+    },
+    _tryMission(game, p, claimed, push) {
+      const bm = bestMission(game, p, claimed);
+      if (bm) return push({ action: 'mission', from: bm.from, target: bm.target });
+      return false;
     },
     _signingBonus(game, p, P) {
       if (p.charter) return 0;
       const tier = game.round <= 3 ? 'tier1Rounds1to3' : game.round <= 7 ? 'tier2Rounds4to7' : 'tier3Rounds8plus';
       return P.charter === 'company' ? game.cfg.charters.bonusTiers[tier].company
-        : P.charter === 'royal' ? game.cfg.charters.bonusTiers[tier].royal
-        : P.charter === 'compact' && game.cfg.compact ? (game.cfg.compact.signingBonus || 0) : 0;
+        : P.charter === 'royal' ? game.cfg.charters.bonusTiers[tier].royal : 0;
     },
-    _fundsNeeded(game, p, P) {
-      const n = Math.min(Math.max(p.home, P.sailAtHome), E.crossingCapacity(game, p));
-      // Passage as it will be once the charter is signed in Phase 2.
+    _passageFor(game, p, P, n) {
       const probe = { ...p, charter: p.charter || P.charter, firstVoyageDone: p.firstVoyageDone };
-      const cost = E.costs.passageTotal(game.cfg, probe, n);
-      const starvingCost = p.hasLanded ? 0 :
-        n * game.cfg.winter.feedingCostPerPerson * game.cfg.winter.starvingTimeMultiplier;
-      return cost + starvingCost + (p.hasLanded ? 0 : game.cfg.buildings.foundSettlementCost) + P.sailBuffer;
-    },
-    _passageFor(game, p, P, n, firstVoyageDone) {
-      // Passage as the engine will charge it once the charter is signed.
-      const probe = { ...p, charter: p.charter || P.charter, firstVoyageDone: !!firstVoyageDone };
       return E.costs.passageTotal(game.cfg, probe, n);
     },
-    _affordableLoad(game, p, P, money, home, reserve, firstVoyageDone) {
-      // Largest load whose passage still leaves the Winter reserve covered
-      // (existing bill + the new arrivals' own food, at Starving Time
-      // rates on a first landing, plus the founding cost of a first camp).
+    _minLoad(game, p, P) {
+      if (!p.hasLanded) return Math.max(game.cfg.passage.firstVoyageMinPeople || 0, P.sailLoad || 3);
+      return P.sailLoad || 3;
+    },
+    // Largest load whose passage + first-winter feeding + reserve fits in
+    // moneyAvail + signing bonus. Feeding counts landed residents incl.
+    // packet-boat settler and first-crossing attrition.
+    _affordableLoad(game, p, P, moneyAvail, home, reserve) {
       const cfg = game.cfg;
       const cap = Math.min(home, E.crossingCapacity(game, p));
       const bonus = this._signingBonus(game, p, P);
-      const rate = cfg.winter.feedingCostPerPerson * (p.hasLanded ? 1 : cfg.winter.starvingTimeMultiplier);
+      const rate = cfg.winter.feedingCostPerPerson *
+        (p.hasLanded ? 1 : cfg.winter.starvingTimeMultiplier);
       for (let n = cap; n >= 1; n--) {
-        const passage = this._passageFor(game, p, P, n, firstVoyageDone);
-        // Mixed ships: each full group of arrivals brings a minority
-        // settler who pays no passage but still eats — reserve for them.
+        const passage = this._passageFor(game, p, P, n);
         const minorities = Math.floor(((p.arrivalRemainder || 0) + n) / cfg.passage.minorityPerFull);
-        const need = passage + reserve + (n + minorities) * rate + (p.hasLanded ? 0 : cfg.buildings.foundSettlementCost);
-        if (money + bonus >= need) return n;
+        const landed = p.hasLanded ? n : Math.max(0, n - (cfg.passage.firstVoyageAttrition || 0)) + 1;
+        const need = passage + reserve + (landed + minorities) * rate;
+        if (moneyAvail + bonus >= need) return n;
       }
       return 0;
     },
-    _wantsVoyage(game, p, P) {
-      if (game.round < P.sailNotBefore) return false;
-      if (p.home < P.sailAtHome) return false;
+    _voyagePlan(game, p, P, reserve) {
+      if (game.round < P.sailNotBefore) return null;
+      const minLoad = this._minLoad(game, p, P);
+      if (p.home < minLoad) return null;
       if (p.hasLanded && P.name !== 'rusher') {
-        const residents = mySettlements(game, p).reduce((n, s) => n + s.settlement.residents.length, 0);
-        if (residents >= 8 && p.home < E.crossingCapacity(game, p)) return false;
+        const residents = myClaimed(game, p).reduce((n, t) => n + t.residents.length, 0);
+        if (residents >= 8 && p.home < E.crossingCapacity(game, p)) return null;
       }
-      // Never sail into a camp you cannot found or feed: an unfounded camp
-      // blocks further voyages entirely.
-      if (myCamps(game, p).length) return false;
-      return p.money + this._signingBonus(game, p, P) >= this._fundsNeeded(game, p, P);
+      const res = reserve + P.sailBuffer;
+      if (this._affordableLoad(game, p, P, p.money, p.home, res) >= minLoad)
+        return { needsFundraise: false };
+      const fy = Math.max(0, Math.round(game.cfg.actions.fundraiseBase *
+        game.cfg.actions.fundraiseEraFactors[E.eraOf(game.round)]) -
+        (p.churchId === 'separatist' ? game.cfg.actions.separatistFundraisePenalty : 0));
+      if (this._affordableLoad(game, p, P, p.money + fy, p.home, res) >= minLoad)
+        return { needsFundraise: true };
+      return null;
     },
     _voyageTarget(game, p, P) {
-      // Reinforce own settlement if already landed and spreading is done.
-      const settlements = mySettlements(game, p);
-      if (settlements.length >= 2 && p.home >= E.crossingCapacity(game, p)) {
-        const fed = settlements.filter(s => E.staffed(game, s.settlement, 'farm'));
-        const pool = fed.length ? fed : settlements;
-        return pool.sort((a, b) => b.settlement.residents.length - a.settlement.residents.length)[0].terr;
+      const claimed = myClaimed(game, p);
+      if (claimed.length >= 3 && p.home >= E.crossingCapacity(game, p)) {
+        const fed = claimed.filter(t => E.staffed(game, t, 'farm'));
+        const pool = fed.length ? fed : claimed;
+        return [...pool].sort((a, b) => b.residents.length - a.residents.length)[0].id;
       }
       const regions = game.regionsInPlay.filter(r => E.regionUnlocked(game, r));
       regions.sort((a, b) => {
-        const na = settlements.filter(s => s.region === a).length, nb = settlements.filter(s => s.region === b).length;
+        const na = E.claimedInRegion(game, p.id, a).length, nb = E.claimedInRegion(game, p.id, b).length;
         return P.spread ? na - nb : nb - na;
       });
       for (const r of regions) {
-        const spots = emptyLanding(game, r);
-        if (spots.length) return game.rng.pick(spots);
+        const spots = unclaimedLanding(game, r);
+        if (spots.length) {
+          // prefer Refuge, then presence territories (claim completion)
+          const refuge = spots.find(id => D.TERRITORIES[id].traits.includes('refuge'));
+          const presenceSpot = spots.find(id => E.ownedIn(game.territories[id], p.id) > 0);
+          return presenceSpot || refuge || game.rng.pick(spots);
+        }
       }
-      return settlements.length ? settlements[0].terr : null;
+      return claimed.length ? claimed[0].id : null;
     },
   };
 }
-function era3(game) { return E.eraOf(game.round) === 3; }
 
 const PERSONALITIES = {
-  rusher:     { name: 'rusher', charter: 'compact', covenant: 'establishment', sailAtHome: 3, sailNotBefore: 1, sailBuffer: 1, reserve: 0, fundraiseBelow: 6, investBias: 0.05, buildOrder: ['farm', 'church', 'wharf'], govern: false, mission: false, spread: true, draftNonKin: false, boil: 'expel', endow: false },
-  builder:    { name: 'builder', charter: 'company', covenant: 'establishment', sailAtHome: 3, sailNotBefore: 1, sailBuffer: 4, reserve: 2, fundraiseBelow: 10, investBias: 0.6, buildOrder: ['farm', 'church', 'wharf', 'university'], govern: false, mission: true, spread: true, draftNonKin: false, boil: 'expel', endow: false },
-  control:    { name: 'control', charter: 'royal', covenant: 'establishment', sailAtHome: 3, sailNotBefore: 1, sailBuffer: 3, reserve: 2, fundraiseBelow: 10, investBias: 0.15, buildOrder: ['church', 'farm', 'wharf'], govern: true, mission: false, spread: true, draftNonKin: false, boil: 'suppress', endow: false },
-  toleration: { name: 'toleration', charter: 'compact', covenant: 'toleration', sailAtHome: 3, sailNotBefore: 1, sailBuffer: 3, reserve: 1, fundraiseBelow: 8, investBias: 0.2, buildOrder: ['farm', 'church', 'wharf'], govern: false, mission: true, spread: true, draftNonKin: true, boil: 'expel', endow: true },
-  missionary: { name: 'missionary', charter: 'royal', covenant: 'community', sailAtHome: 3, sailNotBefore: 1, sailBuffer: 3, reserve: 2, fundraiseBelow: 10, investBias: 0.2, buildOrder: ['church', 'farm', 'university', 'wharf'], govern: false, mission: true, spread: true, draftNonKin: false, boil: 'expel', endow: false },
-  economist:  { name: 'economist', charter: 'company', covenant: 'establishment', sailAtHome: 3, sailNotBefore: 1, sailBuffer: 2, reserve: 1, fundraiseBelow: 12, investBias: 0.3, buildOrder: ['church', 'wharf', 'farm'], govern: true, mission: false, spread: true, draftNonKin: false, boil: 'expel', endow: true },
+  rusher:     { name: 'rusher', charter: 'compact', covenant: 'establishment', communityIfCompact: true, sailLoad: 2, sailNotBefore: 1, sailBuffer: 1, reserve: 0, fundraiseBelow: 6, investBias: 0.05, buildOrder: ['farm', 'church'], govern: false, mission: false, spread: true, draftNonKin: false, boil: 'expel' },
+  builder:    { name: 'builder', charter: 'company', covenant: 'establishment', communityIfChurches: 3, sailLoad: 3, sailNotBefore: 1, sailBuffer: 1, reserve: 1, fundraiseBelow: 8, investBias: 0.35, buildOrder: ['farm', 'university', 'church'], govern: false, mission: true, spread: true, draftNonKin: false, boil: 'expel' },
+  control:    { name: 'control', charter: 'royal', covenant: 'establishment', sailLoad: 3, sailNotBefore: 1, sailBuffer: 1, reserve: 0, fundraiseBelow: 8, investBias: 0.15, buildOrder: ['farm', 'church'], govern: true, mission: false, spread: true, draftNonKin: false, boil: 'suppress' },
+  toleration: { name: 'toleration', charter: 'compact', covenant: 'toleration', sailLoad: 3, sailNotBefore: 1, sailBuffer: 1, reserve: 0, fundraiseBelow: 7, investBias: 0.2, buildOrder: ['farm', 'church', 'university'], govern: false, mission: true, spread: true, draftNonKin: true, boil: 'expel' },
+  missionary: { name: 'missionary', charter: 'royal', covenant: 'community', sailLoad: 3, sailNotBefore: 1, sailBuffer: 1, reserve: 1, fundraiseBelow: 8, investBias: 0.2, buildOrder: ['church', 'farm', 'university'], govern: false, mission: true, spread: true, draftNonKin: false, boil: 'expel' },
+  planter:    { name: 'planter', charter: 'company', covenant: 'establishment', communityIfChurches: 1, sailLoad: 3, sailNotBefore: 1, sailBuffer: 1, reserve: 0, fundraiseBelow: 8, investBias: 0.1, buildOrder: ['farm', 'university', 'church'], govern: false, mission: false, spread: true, draftNonKin: false, boil: 'expel' },
 };
 
 function randomBot() {
@@ -460,33 +466,33 @@ function randomBot() {
     chooseBoil: (game, p, ctx) => game.rng.pick(ctx.canDepart ? ['expel', 'suppress', 'standdown'] : ['suppress', 'standdown']),
     chooseDraft: (game, p, pool) => (game.rng.next() < 0.5 && pool.length ? game.rng.int(pool.length) : null),
     planActions(game, p) {
-      // Random floor: allotment-conforming, each action at most once.
       const allot = E.actionAllotment(p);
       const intents = [];
-      const spots = mySpots(game, p);
-      const settlements = spots.filter(s => s.settlement);
-      const camps = spots.filter(s => s.camp);
+      const claimed = myClaimed(game, p);
       const europePool = [
         () => ({ action: 'recruit', count: 1 + game.rng.int(3) }),
         () => ({ action: 'fundraise' }),
-        () => p.row.length ? { action: 'invest', rowIndex: game.rng.int(p.row.length) } : { action: 'fundraise' },
+        () => (!p.hasLanded && (game.cfg.passage.firstVoyageMinPeople || 0) > E.crossingCapacity(game, p))
+          ? { action: 'invest', mode: 'capacity' }
+          : p.row.length ? { action: 'invest', rowIndex: game.rng.int(p.row.length) } : { action: 'fundraise' },
         () => {
-          if (p.home < 2) return { action: 'fundraise' };
+          if (p.home < Math.max(2, !p.hasLanded ? (game.cfg.passage.firstVoyageMinPeople || 0) : 0)) return { action: 'fundraise' };
           const regions = game.regionsInPlay.filter(r => E.regionUnlocked(game, r));
-          const spots2 = regions.flatMap(r => emptyLanding(game, r));
-          return spots2.length
-            ? { action: 'voyage', target: game.rng.pick(spots2), people: Math.min(p.home, 4) }
+          const spots = regions.flatMap(r => unclaimedLanding(game, r));
+          return spots.length
+            ? { action: 'voyage', target: game.rng.pick(spots), people: Math.min(p.home, 4) }
             : { action: 'fundraise' };
         },
       ];
       const americaPool = [
-        () => camps.length ? { action: 'build', kind: 'found', territory: camps[0].terr }
-          : settlements.length ? { action: 'build', kind: 'building', territory: settlements[0].terr, building: game.rng.pick(['farm', 'wharf', 'church', 'university']) }
-          : { action: 'trade', mode: 'endow', amount: 4 },
-        () => settlements.length ? { action: 'govern', mode: 'raise', territory: settlements[0].terr } : { action: 'trade', mode: 'endow', amount: 4 },
-        () => settlements.length ? { action: 'mission', from: settlements[0].terr, target: settlements[0].terr, targetType: 'residents' } : { action: 'trade', mode: 'endow', amount: 4 },
-        () => ({ action: 'trade', mode: 'endow', amount: 3 + game.rng.int(6) }),
-        () => settlements.length ? { action: 'migrate', moves: [{ from: settlements[0].terr, to: D.TERRITORIES[settlements[0].terr].adj[0], count: 1 }] } : { action: 'trade', mode: 'endow', amount: 4 },
+        () => claimed.length
+          ? { action: 'build', kind: 'building', territory: claimed[0].id, building: game.rng.pick(['farm', 'church', 'university']) }
+          : { action: 'migrate', moves: [] },
+        () => claimed.length ? { action: 'govern', mode: 'raise', territory: claimed[0].id } : { action: 'migrate', moves: [] },
+        () => claimed.length ? { action: 'mission', from: claimed[0].id, target: claimed[0].id } : { action: 'migrate', moves: [] },
+        () => claimed.length && D.TERRITORIES[claimed[0].id].adj.length
+          ? { action: 'migrate', moves: [{ from: claimed[0].id, to: D.TERRITORIES[claimed[0].id].adj[0], count: 1 }] }
+          : { action: 'migrate', moves: [] },
       ];
       const draw = (pool, n) => {
         const idx = game.rng.shuffle(pool.map((_, i) => i));
@@ -506,9 +512,6 @@ function randomBot() {
   };
 }
 
-// Stage-2 harness affordance: build a heuristic bot from a named personality
-// with field overrides (e.g. { charter: 'royal' }) so church×charter cells can
-// be rotated independently of personality. Heuristic logic itself is unchanged.
 function makeHeuristic(name, overrides) {
   return heuristic({ ...PERSONALITIES[name], ...(overrides || {}) });
 }
@@ -520,7 +523,7 @@ const BOT_FACTORIES = {
   control: () => heuristic(PERSONALITIES.control),
   toleration: () => heuristic(PERSONALITIES.toleration),
   missionary: () => heuristic(PERSONALITIES.missionary),
-  economist: () => heuristic(PERSONALITIES.economist),
+  planter: () => heuristic(PERSONALITIES.planter),
 };
 module.exports = { BOT_FACTORIES, PERSONALITIES, makeHeuristic };
 
