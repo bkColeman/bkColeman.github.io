@@ -773,7 +773,7 @@ function sailOnce(game, p, intent) {
   // low starting resources + passage price + first-expedition variant
   // (passage.firstVoyageMinPeople / firstVoyageAttrition).
   let n = Math.min(intent.people | 0, crossingCapacity(game, p), p.home);
-  if (n <= 0) { game.stats.fizzles++; return; }
+  if (n <= 0) { game.stats.fizzles++; logLine(game, ptag(p) + "'s ship stayed home \u2014 nobody could sail (no people at Home, or no crossing capacity)."); return; }
   let targetId = intent.target;
   let t = game.territories[targetId];
   const validTarget = (x) => x && regionUnlocked(game, x.region) && roomIn(game, x) > 0 &&
@@ -783,7 +783,7 @@ function sailOnce(game, p, intent) {
     const region = t ? t.region : null;
     if (t && t.claim !== null && t.claim !== p.id) game.stats.contestedVoyage++;
     const alt = region ? D.REGION_TERRITORIES[region].find(id => validTarget(game.territories[id]) && game.territories[id].claim === null) : null;
-    if (!alt) return; // stay Home, nothing charged
+    if (!alt) { logLine(game, ptag(p) + "'s ship stayed home \u2014 no legal landing place was open."); return; } // stay Home, nothing charged
     targetId = alt; t = game.territories[targetId];
   }
   const firstExpedition = !p.firstVoyageDone;
@@ -794,7 +794,7 @@ function sailOnce(game, p, intent) {
   const totalCost = (k) => costs.passageTotal(game.cfg, p, k) + premiumPer * k;
   if (p.money < totalCost(n)) {
     while (n > 0 && totalCost(n) > p.money) n--;
-    if (n <= 0) { game.stats.fizzles++; return; }
+    if (n <= 0) { game.stats.fizzles++; logLine(game, ptag(p) + "'s ship stayed home \u2014 the passage could not be paid."); return; }
   }
   // V9 cap: a landing may not put more people into a territory than it can hold.
   const space = roomIn(game, t);
@@ -804,7 +804,7 @@ function sailOnce(game, p, intent) {
     n = space;
   }
   const minPeople = game.cfg.passage.firstVoyageMinPeople || 0;
-  if (firstExpedition && n < minPeople) { game.stats.fizzles++; if (n < (intent.people | 0)) game.stats.capLandingFizzles++; return; } // expedition too small to sail
+  if (firstExpedition && n < minPeople) { game.stats.fizzles++; if (n < (intent.people | 0)) game.stats.capLandingFizzles++; logLine(game, ptag(p) + "'s first expedition stayed home \u2014 only " + n + " of the " + minPeople + " people needed could sail."); return; } // expedition too small to sail
   p.money -= totalCost(n);
   p.home -= n;
   for (let i = 0; i < n; i++) t.residents.push({ faith: p.churchId, owner: p.id, drafted: false });
