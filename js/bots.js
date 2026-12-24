@@ -135,11 +135,36 @@ function heuristic(P) {
       }
       return best;
     },
+    // V14 Prepared Crossing hooks (experiment; the engine only calls
+    // these when the arm enables the lever, and both re-check the flag).
+    // Founding Build: build a Farm on arrival when the purse still
+    // covers the first-winter bill (residents + packet settler, minus
+    // any Provisions cover); church-first personalities (missionary)
+    // take the Church when the Farm is already there or unaffordable
+    // and the Church is not.
+    foundingBuild(game, p, t) {
+      const cfg = game.cfg;
+      if (!cfg.preparedCrossing || !cfg.preparedCrossing.foundingBuild) return null;
+      const cover = p.provisionsCover || 0;
+      const reserve = Math.max(0, t.residents.length + 1 - cover) * cfg.winter.feedingCostPerPerson;
+      const farmCost = E.costs.buildCost(cfg, p, 'farm');
+      if (!t.buildings.includes('farm') && p.money - reserve >= farmCost) return 'farm';
+      const churchCost = E.costs.buildCost(cfg, p, 'church');
+      if (P.buildOrder[0] === 'church' && !t.buildings.includes('church') && p.money - reserve >= churchCost) return 'church';
+      return null;
+    },
+    // Provisions: prepaid cover costs ceil(n/2) to insure n mouths at
+    // £1 — buy whenever the purse keeps a £1 buffer after paying.
+    provisions(game, p, ctx) {
+      const pc = game.cfg.preparedCrossing;
+      if (!pc || !pc.provisions) return false;
+      return p.money >= ctx.cost + 1;
+    },
     planActions(game, p) {
       const cfg = game.cfg;
       const intents = [];
       let money = p.money;
-      const allot = E.actionAllotment(p);
+      const allot = E.actionAllotment(p, game);
       const slotsLeft = { europe: allot.europe, america: allot.america };
       const usedActions = new Set();
       const continentOf = a => E.EUROPE_ACTIONS.includes(a) ? 'europe' : 'america';
@@ -233,9 +258,133 @@ function heuristic(P) {
       // V5: if the first-expedition minimum exceeds current crossing
       // capacity (2p lever: minimum 5 > capacity 4), buy capacity first
       // or no voyage can ever sail.
+      let capacityBought = false;
       if (!p.hasLanded && (cfg.passage.firstVoyageMinPeople || 0) > E.crossingCapacity(game, p)
           && slotsLeft.europe > 0 && money >= cfg.passage.capacityUpgradeCost) {
-        push({ action: 'invest', mode: 'capacity' }, cfg.passage.capacityUpgradeCost, { essential: true });
+        capacityBought = push({ action: 'invest', mode: 'capacity' }, cfg.passage.capacityUpgradeCost, { essential: true });
+      }
+      // V14 bot adaptation (experiment, gated): with Full-Ship Passage
+      // on, a first expedition of fullShipMinPeople+ is cheaper per
+      // head — buy the capacity upgrade before the first voyage when
+      // the bigger ship is within reach (people nearly aboard and the
+      // purse + signing bonus covers upgrade + full-ship passage), so
+      // the discount is actually usable. _affordableLoad remains the
+      // final arbiter of load size.
+      const pcfg = cfg.preparedCrossing;
+      if (!capacityBought && pcfg && pcfg.fullShipRate != null && !p.hasLanded
+          && E.crossingCapacity(game, p) < (pcfg.fullShipMinPeople || 5)
+          && p.home >= (pcfg.fullShipMinPeople || 5) - 1
+          && slotsLeft.europe > 0 && money >= cfg.passage.capacityUpgradeCost) {
+        const probeP = { ...p, charter: p.charter || P.charter, firstVoyageDone: false };
+        const shipCost = E.costs.passageTotal(cfg, probeP, pcfg.fullShipMinPeople || 5);
+        if (money + this._signingBonus(game, p, P) >= cfg.passage.capacityUpgradeCost + shipCost + P.sailBuffer) {
+          push({ action: 'invest', mode: 'capacity' }, cfg.passage.capacityUpgradeCost, { essential: true });
+        }
+      }
+      // V14 L4 bot adaptation (experiment, gated): builder/planter run
+      // the Subscription line — buy one share per round while unlanded
+      // (rounds 1..requiredShares) and HOLD the voyage until the share
+      // bought this round completes the set (Ben's line: final share +
+      // Voyage in the same round, sequential resolution). If a round
+      // passes without completing (couldn't afford the share), the hold
+      // lapses after round `requiredShares` and the bot sails naturally
+      // with sunk shares. Other personalities never buy shares.
+      const subCfg = pcfg && pcfg.subscription;
+      const subActive = !!(subCfg && !p.hasLanded && (P.name === 'builder' || P.name === 'planter')
+          && game.round <= (subCfg.requiredShares || 4) && p.subscriptionShares < (subCfg.requiredShares || 4));
+      let subCompletes = false;
+      if (subActive && slotsLeft.europe > 0 && money >= (subCfg.shareCost || 4)) {
+        const bought = push({ action: 'invest', mode: 'subscription' }, subCfg.shareCost || 4, { essential: true });
+        subCompletes = !!(bought && p.subscriptionShares + 1 >= (subCfg.requiredShares || 4));
+      }
+      const subHoldsVoyage = subActive && !subCompletes;
+      // While holding for the Subscription, the companion Europe action
+      // is Fundraise (the probe's line): the generic candidate loop
+      // otherwise spends it on Recruit/cards and arrives at the sailing
+      // round too poor to ship 4 — the bot then sizes the expedition
+      // below the minimum and the ship fizzles (measured: natural
+      // builder/planter landed R5+ in ~100% of games without this).
+      if (subHoldsVoyage && slotsLeft.europe > 0) {
+        push({ action: 'fundraise' }, -fundraiseYield());
+      }
+      // V17 bot adaptation (experiment, gated cfg.lab17.unified):
+      // builder/planter run the FOUNDER line — the unified successor
+      // of the Subscription line. Both personalities already prefer
+      // the Company charter, so the charter lock costs them nothing.
+      // Buy one founder share per round while unlanded (rounds 1..3)
+      // and HOLD the voyage until the share bought this round
+      // completes the set of 3 (final share + Voyage in the same
+      // round, sequential resolution); the companion action while
+      // holding is Fundraise, as in the V14 line. If a round passes
+      // without completing, the hold lapses after round 3 and the bot
+      // sails naturally with a partial ladder (partial sets pay
+      // partial rungs — nothing is sunk under the unified system).
+      const uCfg = cfg.lab17 && cfg.lab17.unified;
+      const founderCount = p.ventureShares.filter(s => s === 'self').length;
+      const founderActive = !!(uCfg && !p.hasLanded && (P.name === 'builder' || P.name === 'planter')
+          && game.round <= 3 && founderCount < 3);
+      let founderCompletes = false;
+      if (founderActive && slotsLeft.europe > 0 && money >= (uCfg.sharePrice || 4)) {
+        const bought = push({ action: 'invest', mode: 'founderShare' }, uCfg.sharePrice || 4, { essential: true });
+        founderCompletes = !!(bought && founderCount + 1 >= 3);
+      }
+      const founderHoldsVoyage = founderActive && !founderCompletes;
+      if (founderHoldsVoyage && slotsLeft.europe > 0) {
+        push({ action: 'fundraise' }, -fundraiseYield());
+      }
+      // V15 bot adaptation (experiment, gated): Company shares. CRUDE
+      // valuation only — the dividend is £1 per full £10 of the venture's
+      // cash, so due ≈ floor(cash/10); a share's slice ≈ due/3; value =
+      // slice × winters remaining. Buy when expected yield ≥ price; buy
+      // back when the reclaimed slice (or, for the completing share, the
+      // whole remaining due stream) is worth ≥ price. Human share
+      // pricing is a table judgment this can only bound.
+      // cfg.lab15.shareEager (probe-only) zeroes the threshold to
+      // manufacture a market for the buy-out probe.
+      // V17: the public share market also runs on the unified config
+      // (price from cfg.lab17.unified) when lab15 is absent.
+      const shCfg = (cfg.lab15 && cfg.lab15.shares)
+        || (cfg.lab17 && cfg.lab17.unified ? { price: cfg.lab17.unified.sharePrice || 4 } : null);
+      if (shCfg && slotsLeft.europe > (wantsVoyage ? 1 : 0)) {
+        const price = shCfg.price || 5;
+        const wintersLeft = Math.max(0, 14 - game.round + 1);
+        const eager = !!cfg.lab15.shareEager;
+        const dueEst = (cash) => Math.max(cfg.charters.companyDividendMin,
+          Math.floor(Math.max(0, cash) / 10) * cfg.charters.companyDividendPerFull10);
+        let acted = false;
+        if (p.charter === 'company') {
+          const ext = p.ventureShares.filter(s => typeof s === 'number').length;
+          const self = p.ventureShares.filter(s => s === 'self').length;
+          if (ext > 0) {
+            const due = dueEst(money);
+            // V17: completing share = the last self slot (2 of 3 held).
+            const value = (self === p.ventureShares.length - 1) ? due * wintersLeft : (due / 3) * wintersLeft;
+            if (eager || value >= price) acted = push({ action: 'invest', mode: 'shareBuyback' }, price);
+          }
+          // V16 (gated cfg.lab16.waiver): buying one of your OWN
+          // unissued shares waives that slice of every future dividend
+          // (and completing the pair waives the whole due) — valued
+          // with the same crude stream estimate as a buy-back.
+          // V17: the same self-purchase is intrinsic to the unified
+          // system, no lab16 gate.
+          if (!acted && ((cfg.lab16 && cfg.lab16.waiver) || (cfg.lab17 && cfg.lab17.unified)) && p.ventureShares.includes(null)) {
+            const due = dueEst(money);
+            const value = (self === p.ventureShares.length - 1) ? due * wintersLeft : (due / 3) * wintersLeft;
+            if (eager || value >= price) acted = push({ action: 'invest', mode: 'shareBuy', target: p.id }, price);
+          }
+        }
+        if (!acted) {
+          let best = null, bestYield = 0;
+          for (const q of game.players) {
+            if (q.id === p.id || q.charter !== 'company') continue;
+            if (!q.ventureShares.includes(null)) continue;
+            const y = (dueEst(q.money) / 3) * wintersLeft;
+            if (y > bestYield) { bestYield = y; best = q; }
+          }
+          if (best && (eager || bestYield >= price)) {
+            push({ action: 'invest', mode: 'shareBuy', target: best.id }, price);
+          }
+        }
       }
       let europeGuard = 0;
       while (slotsLeft.europe > (wantsVoyage ? 1 : 0) && europeGuard++ < 4) {
@@ -246,7 +395,7 @@ function heuristic(P) {
         }
         if (intents.length === before) break;
       }
-      if (wantsVoyage && slotsLeft.europe > 0) {
+      if (wantsVoyage && !subHoldsVoyage && !founderHoldsVoyage && slotsLeft.europe > 0) {
         const target = this._voyageTarget(game, p, P);
         if (target) {
           const people = this._affordableLoad(game, p, P, money, homeShadow,
@@ -443,8 +592,20 @@ function heuristic(P) {
         const na = E.claimedInRegion(game, p.id, a).length, nb = E.claimedInRegion(game, p.id, b).length;
         return P.spread ? na - nb : nb - na;
       });
+      // V16 bot adaptation (gated cfg.lab16.turnBased): under unified
+      // turns a declared voyage is PUBLIC — earlier players' ships are
+      // already on the table (pendingVoyages) when this player plans,
+      // so a landing spot another player has declared for this round
+      // is treated as spoken-for. Without this, turn-based bots would
+      // collide on targets MORE than simultaneous bots (who at least
+      // planned independently), which would mismeasure the model.
+      const spokenFor = (game.cfg.lab16 && game.cfg.lab16.turnBased && !game.cfg.lab16.hideDeclarations)
+        ? new Set(game.players.filter(q => q.id !== p.id)
+            .flatMap(q => (q.pendingVoyages || []).map(v => v.target)))
+        : null;
       for (const r of regions) {
-        const spots = unclaimedLanding(game, r);
+        let spots = unclaimedLanding(game, r);
+        if (spokenFor) spots = spots.filter(id => !spokenFor.has(id));
         if (spots.length) {
           // prefer Refuge, then presence territories (claim completion)
           const refuge = spots.find(id => D.TERRITORIES[id].traits.includes('refuge'));
@@ -483,7 +644,7 @@ function randomBot() {
     chooseBoil: (game, p, ctx) => game.rng.pick(ctx.canDepart ? ['expel', 'suppress', 'standdown'] : ['suppress', 'standdown']),
     chooseDraft: (game, p, pool) => (game.rng.next() < 0.5 && pool.length ? game.rng.int(pool.length) : null),
     planActions(game, p) {
-      const allot = E.actionAllotment(p);
+      const allot = E.actionAllotment(p, game);
       const intents = [];
       const claimed = myClaimed(game, p);
       const europePool = [

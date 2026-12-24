@@ -122,7 +122,65 @@ const CHURCH_CARDS = {
   swedish:    [ { id: 'swedish-fort-christina', name: 'Fort Christina Stores', cost: 6, copies: 1, effect: { kind: 'harvestBonus', building: 'farm', amount: 2 } },
                 { id: 'swedish-log-cabins', name: 'Log Cabins', cost: 4, copies: 1, effect: { kind: 'discount', target: 'build', amount: 2 } } ],
 };
-function buildDeck(churchId, rng) {
+// ------------------------------------------------------- honed deck
+// Promoted in numbers-2.2.0 (Playtest-6) from the opening-and-invest lab
+// (report §B.2): every (kind,target,amount) tuple unique across the whole
+// deck; 14 common + 1 church-unique = 15 designs per deck, 71%
+// America-facing. New effect kinds wired in the engine: discount target
+// 'passage' (costs.passagePerPerson), 'missionStrength' (execMission),
+// 'feedBonus' (farmFeedLimit). Structure 'hybrid' (the shipped default,
+// cfg.investStructure): the fixed core below is dealt first so it is
+// always in the 7-card pool; the rest of the deck is shuffled behind it.
+const HONED_COMMON = [
+  { id: 'h-congregation-network', name: 'Congregation Network', cost: 6, copies: 1, effect: { kind: 'actionBonus', action: 'fundraise', amount: 3 } },
+  { id: 'h-west-india-shares',    name: 'West India Shares',    cost: 5, copies: 1, effect: { kind: 'actionBonus', action: 'fundraise', amount: 2 } },
+  { id: 'h-shipwright',           name: 'Shipwright',           cost: 5, copies: 1, effect: { kind: 'capacity', amount: 2 } },
+  { id: 'h-wealthy-patron',       name: 'Wealthy Patron',       cost: 5, copies: 1, effect: { kind: 'discount', target: 'build', amount: 2 } },
+  { id: 'h-recruiting-sermon',    name: 'Recruiting Sermon',    cost: 4, copies: 1, effect: { kind: 'discount', target: 'recruit', amount: 2 } },
+  { id: 'h-seminary-contact',     name: 'Seminary Contact',     cost: 6, copies: 1, effect: { kind: 'discount', target: 'govern', amount: 2 } },
+  { id: 'h-amsterdam-exchange',   name: 'Amsterdam Exchange',   cost: 5, copies: 1, effect: { kind: 'discount', target: 'invest', amount: 2 } },
+  { id: 'h-refuge-congregation',  name: 'Refuge Congregation',  cost: 3, copies: 1, effect: { kind: 'discount', target: 'draft', amount: 2 } },
+  { id: 'h-tidewater-factor',     name: 'Tidewater Factor',     cost: 5, copies: 1, effect: { kind: 'discount', target: 'passage', amount: 1 } },
+  { id: 'h-granary',              name: 'Granary',              cost: 6, copies: 1, effect: { kind: 'harvestBonus', building: 'farm', amount: 2 } },
+  { id: 'h-merchant-house',       name: 'Merchant House',       cost: 7, copies: 1, effect: { kind: 'harvestBonus', building: 'claimed', amount: 1 } },
+  { id: 'h-meeting-network',      name: 'Meeting Network',      cost: 6, copies: 1, effect: { kind: 'harvestBonus', building: 'church', amount: 2 } },
+  { id: 'h-itinerant-preacher',   name: 'Itinerant Preacher',   cost: 5, copies: 1, effect: { kind: 'missionStrength', amount: 1 } },
+  { id: 'h-storehouse',           name: 'Storehouse',           cost: 5, copies: 1, effect: { kind: 'feedBonus', amount: 1 } },
+];
+const HONED_CHURCH = {
+  anglican:   [ { id: 'h-anglican-bishops-fund', name: "Bishop's Fund",   cost: 6, copies: 1, effect: { kind: 'discount', target: 'build', amount: 3 } } ],
+  puritan:    [ { id: 'h-puritan-lecture-day',   name: 'Lecture Day',     cost: 3, copies: 1, effect: { kind: 'discount', target: 'govern', amount: 1 } } ],
+  separatist: [ { id: 'h-separatist-hidden-church', name: 'Hidden Church', cost: 2, copies: 1, effect: { kind: 'discount', target: 'draft', amount: 1 } } ],
+  quaker:     [ { id: 'h-quaker-friends-stores', name: "Friends' Stores", cost: 4, copies: 1, effect: { kind: 'harvestBonus', building: 'farm', amount: 1 } } ],
+  catholic:   [ { id: 'h-catholic-proprietor',   name: "Proprietor's Purse", cost: 3, copies: 1, effect: { kind: 'discount', target: 'build', amount: 1 } } ],
+  dutch:      [ { id: 'h-dutch-exchange-bank',   name: 'Exchange Bank',   cost: 6, copies: 1, effect: { kind: 'discount', target: 'invest', amount: 3 } } ],
+  swedish:    [ { id: 'h-swedish-log-cabins',    name: 'Log Cabins',      cost: 6, copies: 1, effect: { kind: 'feedBonus', amount: 2 } } ],
+};
+// Fixed menu (structure 'fixed') — the lab's measured-safe fallback:
+// always available, each once. Row order = bot purchase priority.
+const FIXED_MENU = [
+  { id: 'f-congregation-network', name: 'Congregation Network', cost: 6, copies: 1, effect: { kind: 'actionBonus', action: 'fundraise', amount: 3 } },
+  { id: 'f-granary',              name: 'Granary',              cost: 6, copies: 1, effect: { kind: 'harvestBonus', building: 'farm', amount: 2 } },
+  { id: 'f-tidewater-factor',     name: 'Tidewater Factor',     cost: 5, copies: 1, effect: { kind: 'discount', target: 'passage', amount: 1 } },
+  { id: 'f-storehouse',           name: 'Storehouse',           cost: 5, copies: 1, effect: { kind: 'feedBonus', amount: 1 } },
+  { id: 'f-seminary-contact',     name: 'Seminary Contact',     cost: 6, copies: 1, effect: { kind: 'discount', target: 'govern', amount: 2 } },
+  { id: 'f-shipwright',           name: 'Shipwright',           cost: 5, copies: 1, effect: { kind: 'capacity', amount: 2 } },
+];
+// Hybrid core (proposition §4 / Playtest-6 build spec): the three
+// America-facing engines every player can always reach — farm engine,
+// passage, feeding. (The lab's B3 arm ran Congregation Network in the
+// third slot instead; all structures measured balance-neutral.)
+const HYBRID_CORE_IDS = ['h-granary', 'h-tidewater-factor', 'h-storehouse'];
+
+function buildDeck(churchId, rng, structure) {
+  if (structure === 'honed' || structure === 'hybrid') {
+    const all = [...HONED_COMMON, ...(HONED_CHURCH[churchId] || [])];
+    if (structure === 'honed') return rng.shuffle(all.map(c => ({ ...c })));
+    const core = all.filter(c => HYBRID_CORE_IDS.includes(c.id));
+    const rest = rng.shuffle(all.filter(c => !HYBRID_CORE_IDS.includes(c.id)));
+    return [...core, ...rest].map(c => ({ ...c }));
+  }
+  if (structure === 'fixed') return FIXED_MENU.map(c => ({ ...c }));
   const cards = [];
   for (const c of COMMON_CARDS) for (let i = 0; i < c.copies; i++) cards.push({ ...c });
   for (const c of (CHURCH_CARDS[churchId] || [])) for (let i = 0; i < c.copies; i++) cards.push({ ...c });

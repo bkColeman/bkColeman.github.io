@@ -5,8 +5,8 @@ window.CCCModules['engine'] = (function () {
   function require(name) { return window.CCCModules[String(name).replace(/^\.\//, '')]; }
 'use strict';
 // ============================================================================
-// Church, Charter & Covenant — INTERACTIVE browser engine (numbers-2.1.0 /
-// leaner-0.11). Adapted from the simulator engine by converting the game
+// Church, Charter & Covenant — INTERACTIVE browser engine (numbers-2.2.0 /
+// leaner-0.12). Adapted from the simulator engine by converting the game
 // loop and every policy-calling function into generators: a human player's
 // decisions are yielded to the UI driver as {kind, playerId, args, game}
 // requests; a bot's decisions are answered synchronously by the same policy
@@ -178,10 +178,20 @@ function createGame({ cfg, seed, playerSpecs }) {
              capBlockedMigrate: 0, capBlockedDraft: 0, capPacketWaits: 0, capMinoritySkipped: 0,
              farmYieldIncome: 0, harvestIncome: 0, farmHarvestsByTier: {}, farmsBuiltByTerritory: {},
              feedingPaid: 0, feedingSavedByFarms: 0,
+             foundingBuilds: {}, provisionsBoughtCount: 0, provisionsSpent: 0,
+             provisionsCovered: 0, fullShipFirstExpeditions: 0, // V14
+             subscriptionSharesBought: 0, subscriptionPayoffs: 0, subscriptionSunkPlayers: 0, // V14 L4
+             sharesBought: 0, shareBuybacks: 0, buyoutCompletions: 0, // V15 Company shares
+             dividendRedirected: 0, dividendDestroyed: 0, dividendKeptSelf: 0,
+             dividendWaived: 0, lab16Diversions: 0, // V16 waiver buy-back + turn-based instrumentation
+             founderSharesBought: 0, founderLocks: 0, extSharesBought: 0, // V17 unified shares
+             ladderPurses: 0, ladderFarms: 0, ladderPassages: 0,
+             redirectedToLater: 0, redirectedToEarlierOrSame: 0, dividendDueTotal: 0,
              everClaimedTerr: {} },
     actionSpend: { 1: { europe: 0, america: 0, voyage: 0 }, 2: { europe: 0, america: 0, voyage: 0 }, 3: { europe: 0, america: 0, voyage: 0 } },
     actionUsage: { 1: {}, 2: {}, 3: {} },
     influenceByRound: [],
+    labActions: {}, labSnap5: null, labSnapEra3: null, // LAB: per-player per-round action log + round-5 / era-3 snapshots
   };
   game.lockedRegion = game.regionsInPlay[game.regionsInPlay.length - 1];
   for (const rid of D.REGION_ORDER) game.exodus[rid] = [];
@@ -193,12 +203,23 @@ function createGame({ cfg, seed, playerSpecs }) {
     const p = {
       id: i, botName: spec.bot, policy: spec.policy, churchId: spec.church, isHuman: !!spec.human,
       charter: null, money: cfg.start.money, influence: 0,
-      home: cfg.start.homePeople, deck: D.buildDeck(spec.church, rng), row: [], tableau: [],
+      home: cfg.start.homePeople, deck: D.buildDeck(spec.church, rng, cfg.investStructure || 'current'), row: [], tableau: [],
       capacityBonus: 0, hasLanded: false,
       starvingRound: null, firstVoyageDone: false, royalChurchCredit: false,
       covenants: {}, covenantsEverSet: [], firstRegionPending: new Set(),
       claimedEver: new Set(), regionsClaimed: new Set(), shelterPointsEarned: 0,
       pendingVoyages: [], firstVoyageRound: null, landingPeople: null, landingMoney: null,
+      provisionsCover: 0, provisionsBought: false, foundingBuild: null, // V14 Prepared Crossing (inert unless cfg.preparedCrossing)
+      subscriptionShares: 0, subscriptionLastRound: -1, subscriptionPaidOff: false, // V14 L4 Subscription
+      // V15 Company shares (inert unless cfg.lab15.shares): this player's
+      // venture has exactly 2 share slots — null = unissued, 'self' =
+      // bought back / internalized, a player id = held by that player.
+      // V17 (gated cfg.lab17.unified): THREE slots — the unified system.
+      ventureShares: (cfg.lab17 && cfg.lab17.unified) ? [null, null, null] : [null, null], shareIncome: 0, sharesBoughtCount: 0,
+      founderLastRound: -1, charterLocked: false, founderSharesAtSailing: null, // V17
+      ladderRungs: { purse: false, farm: false, passage: false }, // V17
+      shareSpent: 0, buybacksDone: 0, dividendPaidTotal: 0,
+      lab16FirstTarget: null, lab16FirstLanding: null, // V16: first-expedition intent vs actual
     };
     const seenCardIds = new Set();
     for (const card of p.deck) {
@@ -231,6 +252,12 @@ function playerOrder(game) {
   for (let i = 0; i < n; i++) out.push(game.players[(game.firstPlayerIdx + i) % n]);
   return out;
 }
+// V17 unified shares: founder shares are the 'self' slots of a player's
+// own venture (only the founder can hold own shares before sailing, so
+// at any pre-landing moment the self count IS the founder-share count).
+function founderShareCount(p) { return p.ventureShares.filter(s => s === 'self').length; }
+function lab17On(game) { return !!(game.cfg.lab17 && game.cfg.lab17.unified); }
+
 function churchOf(p) { return D.CHURCH_BY_ID[p.churchId]; }
 
 // ------------------------------------------- interactive decision kit
@@ -295,9 +322,14 @@ function farmFeedsTerritory(game, t) {
 // the pre-V11 behavior). A staffed farm feeds at most this many residents of
 // its territory free at Winter; the rest pay as normal. Cash-crop farms feed
 // 0 regardless (farmFeedsTerritory false -> farmFed false at the call site).
-function farmFeedLimit(game) {
+function farmFeedLimit(game, p) {
   const L = game.cfg.production && game.cfg.production.farmFeedLimit;
-  return (L === null || L === undefined) ? Infinity : L;
+  if (L === null || L === undefined) return Infinity;
+  // Honed deck (numbers-2.2.0): Storehouse / Log Cabins tableau cards
+  // raise the free-feed limit for THEIR owner's territories.
+  let b = L;
+  if (p) for (const c of p.tableau) if (c.effect.kind === 'feedBonus') b += c.effect.amount || 0;
+  return b;
 }
 function minoritiesIn(t, ownerChurch) { return t.residents.filter(r => r.faith !== ownerChurch); }
 function bumpGrowth(game, kind, n) {
@@ -441,6 +473,7 @@ const costs = {
     // bend: £1 less per person (cascade replacement for Endow/wharf bends).
     let c = cfg.passage.costPerPerson;
     if (flags(p).passageDiscount) c -= cfg.actions.dutchPassageDiscount || 0;
+    c -= discountFor(p, 'passage'); // honed deck: Tidewater Factor (numbers-2.2.0)
     return Math.max(1, c);
   },
   passageTotal(cfg, p, n) {
@@ -448,6 +481,36 @@ const costs = {
     if (flags(p).freePassage) free += cfg.passage.separatistFreePassage;
     if (p.charter === 'company' && !p.firstVoyageDone && cfg.charters.companyFreeFirstPassage) free = n;
     const paying = Math.max(0, n - free);
+    // V14 L2 (experiment, gated by cfg.preparedCrossing): Full-Ship
+    // Passage — a FIRST expedition of fullShipMinPeople+ pays
+    // fullShipRate per person instead of the standard rate. Confined to
+    // the first expedition so it cannot become a charter tempo lever.
+    // Church passage discounts (Dutch) still apply on top of the rate.
+    const pc = cfg.preparedCrossing;
+    // V14 L4 (experiment, gated): Subscription variant B (Chartered
+    // Purse) — a completed Subscription cuts the FIRST expedition's
+    // passage to subscription.passageRate (£2) per person. Checked
+    // before Full-Ship; the two never stack in the tested arms.
+    // V17 unified shares (gated cfg.lab17.unified): Share 3 of the
+    // founder ladder — a founder holding all 3 own shares at his first
+    // sailing pays £2/person for that expedition. Checked before the
+    // V14 Subscription branch; the two never coexist in a tested arm.
+    if (cfg.lab17 && cfg.lab17.unified && !p.firstVoyageDone && founderShareCount(p) >= 3) {
+      let c = 2;
+      if (flags(p).passageDiscount) c -= cfg.actions.dutchPassageDiscount || 0;
+      return paying * Math.max(1, c);
+    }
+    const sub = pc && pc.subscription;
+    if (sub && sub.variant === 'B' && !p.firstVoyageDone && p.subscriptionShares >= (sub.requiredShares || 4)) {
+      let c = sub.passageRate != null ? sub.passageRate : 2;
+      if (flags(p).passageDiscount) c -= cfg.actions.dutchPassageDiscount || 0;
+      return paying * Math.max(1, c);
+    }
+    if (pc && pc.fullShipRate != null && !p.firstVoyageDone && n >= (pc.fullShipMinPeople || 5)) {
+      let c = pc.fullShipRate;
+      if (flags(p).passageDiscount) c -= cfg.actions.dutchPassageDiscount || 0;
+      return paying * Math.max(1, c);
+    }
     return paying * costs.passagePerPerson(cfg, p);
   },
   buildCost(cfg, p, building) {
@@ -509,8 +572,17 @@ function signCharter(game, p, charterId) {
 // ============================================================ PHASE 1: actions
 const EUROPE_ACTIONS = ['recruit', 'fundraise', 'invest', 'voyage'];
 const AMERICA_ACTIONS = ['build', 'mission', 'govern', 'migrate']; // Trade CUT
-function actionAllotment(p) {
-  return p.hasLanded ? { europe: 1, america: 2 } : { europe: 2, america: 0 };
+function actionAllotment(p, game) {
+  const allot = p.hasLanded ? { europe: 1, america: 2 } : { europe: 2, america: 0 };
+  // V15 (experiment, gated): Era-3 Europe shutdown — in Era 3 (rounds
+  // 12–14) Europe actions are 0 for EVERYONE, landed or not. Voyage is a
+  // Europe action, so no first voyages sail in Era 3; the last ships sail
+  // in Era 2. America allotments are untouched; packet boat and Harvest
+  // muster are not actions and continue.
+  if (game && game.cfg.lab15 && game.cfg.lab15.era3Shutdown && eraOf(game.round) === 3) {
+    allot.europe = 0;
+  }
+  return allot;
 }
 function snapshotTargets(game) {
   const snap = game.stats.targetSnap[eraOf(game.round)];
@@ -533,33 +605,57 @@ function snapshotTargets(game) {
     }
   }
 }
+function validatePlan(game, p, plan) {
+  const allot = actionAllotment(p, game);
+  const used = { europe: 0, america: 0 };
+  const seen = new Set();
+  const ordered = [];
+  for (const intent of plan) {
+    const continent = EUROPE_ACTIONS.includes(intent.action) ? 'europe'
+      : AMERICA_ACTIONS.includes(intent.action) ? 'america' : null;
+    if (!continent || seen.has(intent.action) || used[continent] >= allot[continent]) {
+      game.stats.fizzles++;
+      continue;
+    }
+    seen.add(intent.action);
+    used[continent]++;
+    const bucket = game.actionSpend[eraOf(game.round)];
+    if (bucket) bucket[intent.action === 'voyage' ? 'voyage' : continent]++;
+    const usage = game.actionUsage[eraOf(game.round)];
+    usage[intent.action] = (usage[intent.action] || 0) + 1;
+    const la = (game.labActions[p.id] = game.labActions[p.id] || {});
+    (la[game.round] = la[game.round] || []).push({ action: intent.action, continent });
+    ordered.push(intent);
+  }
+  return ordered;
+}
+function executePlan(game, p, ordered) {
+  for (const intent of ordered) {
+    if (intent.action === 'voyage') { p.pendingVoyages.push(intent); continue; }
+    if (!executeAction(game, p, intent)) game.stats.fizzles++;
+  }
+}
 function* phaseActions(game) {
   snapshotTargets(game);
+  // V16 (experiment, gated cfg.lab16.turnBased): UNIFIED TURNS — Ben's
+  // ruling (2026-12-24) reversing his earlier true-simultaneity
+  // requirement. Each player, in player order from the rotating First
+  // Player, plans AND executes their whole turn against live state:
+  // earlier players' actions (landings declared, shares bought,
+  // claims built) are already on the table when later players decide.
+  // Voyages still only register here and all ships sail together in
+  // Phase 2; Harvest/Winter are unchanged.
+  if (game.cfg.lab16 && game.cfg.lab16.turnBased) {
+    for (const p of playerOrder(game)) {
+      const plan = (yield* getPlan(game, p)) || [];
+      executePlan(game, p, validatePlan(game, p, plan));
+    }
+    return;
+  }
   const plans = new Map();
   for (const p of game.players) plans.set(p.id, (yield* getPlan(game, p)) || []);
   const validated = new Map();
-  for (const p of game.players) {
-    const allot = actionAllotment(p);
-    const used = { europe: 0, america: 0 };
-    const seen = new Set();
-    const ordered = [];
-    for (const intent of plans.get(p.id)) {
-      const continent = EUROPE_ACTIONS.includes(intent.action) ? 'europe'
-        : AMERICA_ACTIONS.includes(intent.action) ? 'america' : null;
-      if (!continent || seen.has(intent.action) || used[continent] >= allot[continent]) {
-        game.stats.fizzles++;
-        continue;
-      }
-      seen.add(intent.action);
-      used[continent]++;
-      const bucket = game.actionSpend[eraOf(game.round)];
-      if (bucket) bucket[intent.action === 'voyage' ? 'voyage' : continent]++;
-      const usage = game.actionUsage[eraOf(game.round)];
-      usage[intent.action] = (usage[intent.action] || 0) + 1;
-      ordered.push(intent);
-    }
-    validated.set(p.id, ordered);
-  }
+  for (const p of game.players) validated.set(p.id, validatePlan(game, p, plans.get(p.id)));
   // Sequential resolution (Ben ruling, 2026-12-24): WITHIN a player's turn,
   // their actions resolve one at a time IN THE ORDER GIVEN, each action's
   // effects (money raised, people recruited, tableau discounts, capacity)
@@ -572,12 +668,7 @@ function* phaseActions(game) {
   // Bot policies never interleave continents (Europe intents are always
   // listed before America intents), so for bot plans this single ordered
   // loop is identical to the old Europe-bucket-then-America-bucket loops.
-  for (const p of playerOrder(game)) {
-    for (const intent of validated.get(p.id)) {
-      if (intent.action === 'voyage') { p.pendingVoyages.push(intent); continue; }
-      if (!executeAction(game, p, intent)) game.stats.fizzles++;
-    }
-  }
+  for (const p of playerOrder(game)) executePlan(game, p, validated.get(p.id));
 }
 
 function executeAction(game, p, intent) {
@@ -603,13 +694,114 @@ function executeAction(game, p, intent) {
       return true;
     }
     case 'fundraise': {
-      let y = Math.round(cfg.actions.fundraiseBase * cfg.actions.fundraiseEraFactors[eraOf(game.round)]);
+      // LAB HOOK (charter-ready-start only, inert when unset): era-1-only fundraise base.
+      const fb = (eraOf(game.round) === 1 && cfg.actions.fundraiseEra1Base != null)
+        ? cfg.actions.fundraiseEra1Base : cfg.actions.fundraiseBase;
+      let y = Math.round(fb * cfg.actions.fundraiseEraFactors[eraOf(game.round)]);
       if (flags(p).fundraiseLess) y -= cfg.actions.separatistFundraisePenalty;
       y += actionBonusFor(p, 'fundraise');
       p.money += Math.max(0, y);
       return true;
     }
     case 'invest': {
+      // V15 (experiment, gated): Company shares — an Invest mode. Only
+      // Company-charter ventures have shares (exactly 2). shareBuy: any
+      // OTHER player buys one unissued share of a Company venture; the
+      // price is paid to the bank (destroyed — the redirect, not the
+      // sale, is the economy). shareBuyback: the Company player pays the
+      // price to the current external holder and the slot becomes
+      // 'self'. Holding both own slots = buy-out (see winterObligations).
+      // V17 unified shares (gated cfg.lab17.unified): the share price
+      // source falls back to the unified config when lab15 is absent.
+      const shCfg = (cfg.lab15 && cfg.lab15.shares)
+        || (cfg.lab17 && cfg.lab17.unified ? { price: cfg.lab17.unified.sharePrice || 4 } : null);
+      // V17 FOUNDER SHARE — an Invest mode available only while
+      // UNLANDED: buy one share in your OWN future company (£4, max 1
+      // per round, founder-only). The slot becomes 'self'. Buying the
+      // FIRST own share LOCKS your charter to Company (public). At the
+      // first sailing the held shares pay the ladder (see
+      // unifiedArrival + costs.passageTotal); after landing they are
+      // dividend waivers like any self-held share.
+      if (intent.mode === 'founderShare') {
+        if (!(cfg.lab17 && cfg.lab17.unified)) return false;
+        if (p.hasLanded || p.firstVoyageDone) return false;
+        if (p.founderLastRound === game.round) return false;
+        const slot = p.ventureShares.indexOf(null);
+        if (slot < 0) return false;
+        const price = (cfg.lab17.unified && cfg.lab17.unified.sharePrice) || 4;
+        if (p.money < price) return false;
+        p.money -= price;
+        p.ventureShares[slot] = 'self';
+        p.founderLastRound = game.round;
+        p.sharesBoughtCount++; p.shareSpent += price;
+        game.stats.sharesBought++;
+        game.stats.founderSharesBought++;
+        if (!p.charterLocked) { p.charterLocked = true; game.stats.founderLocks++; }
+        logLine(game, ptag(p) + ' bought a founder share (' + founderShareCount(p) + ' of 3) in their own future company for £4' + (founderShareCount(p) === 1 ? ' — their charter is now LOCKED to Company.' : '.'));
+        return true;
+      }
+      if (intent.mode === 'shareBuy') {
+        if (!shCfg) return false;
+        const q = game.players[intent.target | 0];
+        if (!q || q.charter !== 'company') return false;
+        // V16 waiver model (gated cfg.lab16.waiver): the Company player
+        // may also buy one of his OWN unissued shares — the slot becomes
+        // 'self' and that slice of the dividend is waived (see
+        // distributeDividendWaiver). Without the waiver gate, buying
+        // your own share is not a legal move (V15 behaviour).
+        const selfBuy = q.id === p.id;
+        // V17: self-purchase of an unissued own share is intrinsic to
+        // the unified system (it becomes a waiver), no lab16 gate.
+        if (selfBuy && !(cfg.lab16 && cfg.lab16.waiver) && !(cfg.lab17 && cfg.lab17.unified)) return false;
+        const slot = q.ventureShares.indexOf(null);
+        if (slot < 0) return false;
+        const price = shCfg.price || 5;
+        if (p.money < price) return false;
+        p.money -= price;
+        q.ventureShares[slot] = selfBuy ? 'self' : p.id;
+        p.sharesBoughtCount++; p.shareSpent += price;
+        game.stats.sharesBought++;
+        if (!selfBuy) game.stats.extSharesBought++;
+        logLine(game, selfBuy
+          ? ptag(p) + ' bought one of their own company shares (£' + price + ') — that slice of the dividend is now waived.'
+          : ptag(p) + ' bought a share in ' + ptag(q) + "'s company for £" + price + ' — a slice of its dividend now pays to them.');
+        if (selfBuy && q.ventureShares.every(s => s === 'self')) game.stats.buyoutCompletions++;
+        return true;
+      }
+      if (intent.mode === 'shareBuyback') {
+        if (!shCfg || p.charter !== 'company') return false;
+        const slot = p.ventureShares.findIndex(s => typeof s === 'number');
+        if (slot < 0) return false;
+        const price = shCfg.price || 5;
+        if (p.money < price) return false;
+        p.money -= price;
+        game.players[p.ventureShares[slot]].money += price;
+        p.ventureShares[slot] = 'self';
+        p.buybacksDone++;
+        logLine(game, ptag(p) + ' bought back a share of their own company for £' + price + ' — that dividend slice is waived again.');
+        game.stats.shareBuybacks++;
+        if (p.ventureShares.every(s => s === 'self')) game.stats.buyoutCompletions++;
+        return true;
+      }
+      // V14 L4 (experiment, gated): Subscription share — an Invest mode
+      // available only while UNLANDED (hasLanded is still false during
+      // Phase 1 of the sailing round, so the final share + Voyage line
+      // works under sequential resolution). £shareCost, max 1 per round,
+      // capped at requiredShares. Shares pay out only at first landing
+      // with a complete set; otherwise sunk.
+      if (intent.mode === 'subscription') {
+        const sub = cfg.preparedCrossing && cfg.preparedCrossing.subscription;
+        if (!sub || p.hasLanded || p.firstVoyageDone) return false;
+        if (p.subscriptionShares >= (sub.requiredShares || 4)) return false;
+        if (p.subscriptionLastRound === game.round) return false;
+        const cost = sub.shareCost || 4;
+        if (p.money < cost) return false;
+        p.money -= cost;
+        p.subscriptionShares++;
+        p.subscriptionLastRound = game.round;
+        game.stats.subscriptionSharesBought++;
+        return true;
+      }
       if (intent.mode === 'capacity') {
         if (p.money < cfg.passage.capacityUpgradeCost) return false;
         p.money -= cfg.passage.capacityUpgradeCost;
@@ -676,6 +868,7 @@ function execMission(game, p, intent) {
   if (!canSend) return false;
   let strength = staffed(game, from, 'university') ? 2 : 1;
   if (flags(p).missionPlus) strength += 1; // Catholics
+  for (const c of p.tableau) if (c.effect.kind === 'missionStrength') strength += c.effect.amount || 0; // honed deck: Itinerant Preacher (numbers-2.2.0)
   const tt = game.territories[intent.target];
   if (!tt) return false;
   if (intent.target !== intent.from && !D.TERRITORIES[intent.from].adj.includes(intent.target)) return false;
@@ -757,12 +950,21 @@ function moveOnePerson(game, p, from, to) {
 
 // ============================================================ PHASE 2: voyages
 function* phaseVoyages(game) {
-  for (const p of playerOrder(game)) {
+  // V16 tweak candidate (gated cfg.lab16.reverseVoyages): ships sail in
+  // REVERSE turn order — the compensation if acting first in the round
+  // proves to grab too much at the sailing step. Inert unless enabled.
+  const order = (game.cfg.lab16 && game.cfg.lab16.reverseVoyages)
+    ? [...playerOrder(game)].reverse() : playerOrder(game);
+  for (const p of order) {
     const intents = p.pendingVoyages || [];
     p.pendingVoyages = [];
     if (!intents.length) continue;
+    // V17: a founder who bought his first own share pre-landing has
+    // LOCKED his charter to Company (public pre-commitment) — the
+    // policy's voyage-time choice is overridden.
     if (!p.charter) {
-      const ch = yield* decide(game, p, 'charter', {});
+      // V17: a charter-locked founder sails as Company — no decision to ask.
+      const ch = p.charterLocked ? 'company' : (yield* decide(game, p, 'charter', {}));
       signCharter(game, p, ch);
     }
     for (const intent of intents) sailOnce(game, p, intent);
@@ -806,6 +1008,10 @@ function sailOnce(game, p, intent) {
   const minPeople = game.cfg.passage.firstVoyageMinPeople || 0;
   if (firstExpedition && n < minPeople) { game.stats.fizzles++; if (n < (intent.people | 0)) game.stats.capLandingFizzles++; logLine(game, ptag(p) + "'s first expedition stayed home \u2014 only " + n + " of the " + minPeople + " people needed could sail."); return; } // expedition too small to sail
   p.money -= totalCost(n);
+  const pcCfg = game.cfg.preparedCrossing;
+  if (firstExpedition && pcCfg && pcCfg.fullShipRate != null && n >= (pcCfg.fullShipMinPeople || 5)) {
+    game.stats.fullShipFirstExpeditions++; // V14 L2 actually applied
+  }
   p.home -= n;
   for (let i = 0; i < n; i++) t.residents.push({ faith: p.churchId, owner: p.id, drafted: false });
   if (firstExpedition && (game.cfg.passage.firstVoyageAttrition || 0) > 0) {
@@ -820,11 +1026,23 @@ function sailOnce(game, p, intent) {
   bumpGrowth(game, 'voyage', n);
   if (firstExpedition) {
     p.landingPeople = ownedIn(t, p.id); p.landingMoney = p.money;
+    // V16 instrumentation (gated): first-expedition intent vs actual landing.
+    if (game.cfg.lab16) {
+      p.lab16FirstTarget = intent.target;
+      p.lab16FirstLanding = targetId;
+      if (targetId !== intent.target) game.stats.lab16Diversions++;
+    }
     game.stats.firstLandingTerritory[targetId] = (game.stats.firstLandingTerritory[targetId] || 0) + 1;
     if (D.TERRITORIES[targetId].traits.includes('refuge')) game.stats.refugeFirstLandings++;
   }
   registerArrivals(game, p, n, t); // mixed ships
   refreshClaim(game, t);
+  if (firstExpedition) preparedCrossingArrival(game, p, t, n); // V14 (gated, inert by default)
+  if (firstExpedition && lab17On(game) && founderShareCount(p) >= 3) {
+    p.ladderRungs.passage = true; // V17 Share-3 rung (rate applied in passageTotal)
+    game.stats.ladderPassages++;
+  }
+  if (firstExpedition) unifiedArrival(game, p, t, n); // V17 (gated, inert unless lab17)
   p.hasLanded = true;
   if (p.starvingRound === null) p.starvingRound = game.round;
   if (p.firstVoyageRound === null) p.firstVoyageRound = game.round;
@@ -840,6 +1058,109 @@ function sailOnce(game, p, intent) {
   logLine(game, ptag(p) + ' landed ' + n + ' people at ' + D.TERRITORIES[targetId].name + '.');
   p.firstVoyageDone = true;
   game.stats.voyages++;
+}
+
+// V14 Prepared Crossing arrival steps (experiment; every step gated by
+// cfg.preparedCrossing and inert when the arm does not enable it):
+//  L3 Provisions — the policy may prepay first-winter feeding at £1 per
+//     2 expedition members (rounded up); sets p.provisionsCover = n,
+//     consumed by feedTerritory/feedGroup in the first (starving) winter.
+//  L1 Founding Build — the policy may immediately build ONE building at
+//     normal cost in the landing territory (execBuild enforces claim,
+//     cost, duplicates, and era/resident gates; arrivals staff it under
+//     the normal staffing rule).
+function preparedCrossingArrival(game, p, t, n) {
+  const pc = game.cfg.preparedCrossing;
+  if (!pc) return;
+  // V14 L4 Subscription payoff (first landing only — this function runs
+  // only on a first expedition). Incomplete sets are sunk.
+  const sub = pc.subscription;
+  if (sub && p.subscriptionShares > 0 && p.subscriptionShares < (sub.requiredShares || 4)) {
+    game.stats.subscriptionSunkPlayers++;
+  }
+  if (sub && p.subscriptionShares >= (sub.requiredShares || 4) && !p.subscriptionPaidOff) {
+    p.subscriptionPaidOff = true;
+    game.stats.subscriptionPayoffs++;
+    if (sub.variant === 'A') {
+      // Founding Kit: free Farm AND free Church in the landing
+      // territory (staffing derives from residents, so the arrivals
+      // staff both), plus the expedition arrives provisioned —
+      // first-winter feeding for the expedition covered (L3 cover).
+      if (!t.buildings.includes('farm')) {
+        t.buildings.push('farm');
+        game.stats.foundingBuilds.farm = (game.stats.foundingBuilds.farm || 0) + 1;
+        game.stats.farmsBuiltByTerritory[t.id] = (game.stats.farmsBuiltByTerritory[t.id] || 0) + 1;
+      }
+      if (!t.buildings.includes('church')) {
+        t.buildings.push('church');
+        game.stats.foundingBuilds.church = (game.stats.foundingBuilds.church || 0) + 1;
+        game.stats.churchesBuilt++;
+        const cov = covenantOf(game, t.region);
+        const ownTol = cov && cov.policy === 'toleration' && cov.holder === p.id;
+        if (!ownTol) p.influence += game.cfg.influence.church;
+      }
+      t.buildingOwner = p.id;
+      p.provisionsCover = Math.max(p.provisionsCover, n);
+      p.foundingBuild = 'subscription-kit';
+    } else if (sub.variant === 'B') {
+      // Chartered Purse: the passage discount was already applied in
+      // costs.passageTotal; here the free Farm + landing purse land.
+      if (!t.buildings.includes('farm')) {
+        t.buildings.push('farm');
+        game.stats.foundingBuilds.farm = (game.stats.foundingBuilds.farm || 0) + 1;
+        game.stats.farmsBuiltByTerritory[t.id] = (game.stats.farmsBuiltByTerritory[t.id] || 0) + 1;
+        t.buildingOwner = p.id;
+      }
+      p.money += (sub.landingPurse != null ? sub.landingPurse : 6);
+      p.foundingBuild = 'subscription-farm';
+    }
+  }
+  if (pc.provisions && p.policy && typeof p.policy.provisions === 'function') {
+    const cost = Math.ceil(n / 2); // £1 per 2 expedition members, rounded up
+    if (p.policy.provisions(game, p, { n, cost, territory: t.id }) && p.money >= cost) {
+      p.money -= cost;
+      p.provisionsCover = n;
+      p.provisionsBought = true;
+      game.stats.provisionsBoughtCount++;
+      game.stats.provisionsSpent += cost;
+    }
+  }
+  if (pc.foundingBuild && p.policy && typeof p.policy.foundingBuild === 'function') {
+    const b = p.policy.foundingBuild(game, p, t);
+    if (b && execBuild(game, p, { action: 'build', territory: t.id, building: b })) {
+      p.foundingBuild = b;
+      game.stats.foundingBuilds[b] = (game.stats.foundingBuilds[b] || 0) + 1;
+    }
+  }
+}
+
+// V17 unified shares (gated cfg.lab17.unified): the founder ladder,
+// paid at the FIRST sailing on the founder shares held at that moment.
+//   Share 1: +£6 landing purse.  Share 2: a free Farm in the landing
+//   territory.  Share 3: passage £2/person (applied in
+//   costs.passageTotal; the rung is marked in sailOnce).
+// Partial sets pay partial ladders — nothing is sunk. After landing
+// the same shares are dividend waivers (distributeDividendUnified).
+function unifiedArrival(game, p, t, n) {
+  if (!lab17On(game)) return;
+  const fc = founderShareCount(p);
+  p.founderSharesAtSailing = fc;
+  if (fc >= 1) {
+    p.money += 6;
+    p.ladderRungs.purse = true;
+    game.stats.ladderPurses++;
+  }
+  if (fc >= 2 && !t.buildings.includes('farm')) {
+    t.buildings.push('farm');
+    t.buildingOwner = p.id;
+    game.stats.foundingBuilds.farm = (game.stats.foundingBuilds.farm || 0) + 1;
+    game.stats.farmsBuiltByTerritory[t.id] = (game.stats.farmsBuiltByTerritory[t.id] || 0) + 1;
+    p.ladderRungs.farm = true;
+    game.stats.ladderFarms++;
+    p.foundingBuild = 'unified-ladder-farm';
+  }
+  if (fc >= 1) logLine(game, ptag(p) + ' landed with ' + fc + ' founder share' + (fc > 1 ? 's' : '') + ' — the ladder pays: ' +
+    ['+£6 purse', 'a free Farm here', 'passage at £2/person'].slice(0, fc).join(', ') + '.');
 }
 
 function registerArrivals(game, p, n, t) {
@@ -941,15 +1262,172 @@ function* phaseWinter(game) {
   game.winterReport.logEnd = game.log.length;
 }
 
+// V15: slice a Company player's PAID dividend into thirds — one slice
+// per share slot plus the house slice. An externally-held share's slice
+// is paid to its holder instead of being destroyed; a bought-back
+// ('self') slice returns to the Company player; an unissued slot's
+// slice and the house slice are destroyed as today. Remainder £1s
+// (paid mod 3) go to external holders first, then self, then house —
+// the base game's only rounding here is the floor in the due formula,
+// so slices otherwise split as evenly as integers allow.
+function distributeDividend(game, p, paid) {
+  if (paid <= 0) return;
+  const base = Math.floor(paid / 3);
+  let rem = paid - 3 * base;
+  const order = [];
+  p.ventureShares.forEach((s, i) => { if (typeof s === 'number') order.push(i); });
+  p.ventureShares.forEach((s, i) => { if (s === 'self') order.push(i); });
+  p.ventureShares.forEach((s, i) => { if (s === null) order.push(i); });
+  order.push(-1); // house slice last
+  for (const i of order) {
+    let slice = base + (rem > 0 ? 1 : 0);
+    if (rem > 0) rem--;
+    if (slice <= 0) continue;
+    if (i === -1 || p.ventureShares[i] === null) { game.stats.dividendDestroyed += slice; continue; }
+    if (p.ventureShares[i] === 'self') { p.money += slice; game.stats.dividendKeptSelf += slice; continue; }
+    const holder = game.players[p.ventureShares[i]];
+    holder.money += slice;
+    holder.shareIncome += slice;
+    game.stats.dividendRedirected += slice;
+    const hl = holder.firstVoyageRound == null ? Infinity : holder.firstVoyageRound;
+    const pl = p.firstVoyageRound == null ? Infinity : p.firstVoyageRound;
+    if (hl > pl) game.stats.redirectedToLater += slice; else game.stats.redirectedToEarlierOrSame += slice;
+  }
+}
+
+// V16 WAIVER buy-back (Ben's refinement, gated cfg.lab16.waiver):
+// a share the Company player holds himself does not send its slice to
+// the bank and does not return it either — that slice of the dividend
+// is simply NOT DUE. Holding BOTH own shares means no dividend is due
+// at all (the buy-out). Slice entitlements are computed on the full
+// due exactly as in distributeDividend (thirds; remainder £1s to
+// external holders, then self, then unissued, then house); the amount
+// actually charged is the due minus the self slices (or zero at a
+// full buy-out). Shortfall Influence penalties apply only to the
+// amount actually owed. Destinations are paid their slices in the
+// same order until the charged amount runs out.
+function distributeDividendWaiver(game, p, due) {
+  const base = Math.floor(due / 3);
+  let rem = due - 3 * base;
+  const order = [];
+  p.ventureShares.forEach((s, i) => { if (typeof s === 'number') order.push(i); });
+  p.ventureShares.forEach((s, i) => { if (s === 'self') order.push(i); });
+  p.ventureShares.forEach((s, i) => { if (s === null) order.push(i); });
+  order.push(-1); // house slice last
+  const slices = order.map(i => { const s = base + (rem > 0 ? 1 : 0); if (rem > 0) rem--; return { i, s }; });
+  const selfWaived = slices.filter(x => x.i >= 0 && p.ventureShares[x.i] === 'self')
+    .reduce((a, x) => a + x.s, 0);
+  const buyout = p.ventureShares.every(s => s === 'self');
+  const owed = buyout ? 0 : Math.max(0, due - selfWaived);
+  game.stats.dividendWaived += due - owed;
+  const paid = Math.min(p.money, owed);
+  p.money -= paid;
+  if (paid < owed) p.influence = Math.max(0, p.influence - (owed - paid));
+  p.dividendPaidTotal += paid;
+  let left = paid;
+  for (const { i, s } of slices) {
+    if (left <= 0) break;
+    if (i >= 0 && p.ventureShares[i] === 'self') continue; // waived — never charged, never paid
+    const give = Math.min(s, left);
+    if (give <= 0) continue;
+    left -= give;
+    if (i === -1 || p.ventureShares[i] === null) { game.stats.dividendDestroyed += give; continue; }
+    const holder = game.players[p.ventureShares[i]];
+    holder.money += give;
+    holder.shareIncome += give;
+    game.stats.dividendRedirected += give;
+    const hl = holder.firstVoyageRound == null ? Infinity : holder.firstVoyageRound;
+    const pl = p.firstVoyageRound == null ? Infinity : p.firstVoyageRound;
+    if (hl > pl) game.stats.redirectedToLater += give; else game.stats.redirectedToEarlierOrSame += give;
+  }
+  return owed;
+}
+
+// V17 unified dividend (gated cfg.lab17.unified): the venture has
+// EXACTLY 3 shares and the dividend splits into exactly 3 slices —
+// one per share, no house slice. Slice £: base = floor(due/3), the
+// remainder £1s go to external holders first, then self, then unheld
+// (the V15/V16 ordering convention). A self-held slice is WAIVED
+// (not due); an externally held slice is redirected to its holder;
+// an unheld slice is destroyed to the bank as today. The amount
+// actually owed is due − self slices (0 when the founder holds all
+// 3 — the full buy-out); shortfall Influence penalties apply only
+// to the amount owed. Destinations are paid in slice order until
+// the charged amount runs out (V16 convention).
+function distributeDividendUnified(game, p, due) {
+  const base = Math.floor(due / 3);
+  let rem = due - 3 * base;
+  const order = [];
+  p.ventureShares.forEach((s, i) => { if (typeof s === 'number') order.push(i); });
+  p.ventureShares.forEach((s, i) => { if (s === 'self') order.push(i); });
+  p.ventureShares.forEach((s, i) => { if (s === null) order.push(i); });
+  const slices = order.map(i => { const s = base + (rem > 0 ? 1 : 0); if (rem > 0) rem--; return { i, s }; });
+  const selfWaived = slices.filter(x => p.ventureShares[x.i] === 'self')
+    .reduce((a, x) => a + x.s, 0);
+  const buyout = p.ventureShares.every(s => s === 'self');
+  const owed = buyout ? 0 : Math.max(0, due - selfWaived);
+  game.stats.dividendWaived += due - owed;
+  const paid = Math.min(p.money, owed);
+  p.money -= paid;
+  if (paid < owed) p.influence = Math.max(0, p.influence - (owed - paid));
+  p.dividendPaidTotal += paid;
+  let left = paid;
+  for (const { i, s } of slices) {
+    if (left <= 0) break;
+    if (p.ventureShares[i] === 'self') continue; // waived — never charged, never paid
+    const give = Math.min(s, left);
+    if (give <= 0) continue;
+    left -= give;
+    if (p.ventureShares[i] === null) { game.stats.dividendDestroyed += give; continue; }
+    const holder = game.players[p.ventureShares[i]];
+    holder.money += give;
+    holder.shareIncome += give;
+    game.stats.dividendRedirected += give;
+    const hl = holder.firstVoyageRound == null ? Infinity : holder.firstVoyageRound;
+    const pl = p.firstVoyageRound == null ? Infinity : p.firstVoyageRound;
+    if (hl > pl) game.stats.redirectedToLater += give; else game.stats.redirectedToEarlierOrSame += give;
+  }
+  return owed;
+}
+
 function winterObligations(game) {
   const cfg = game.cfg;
   for (const p of game.players) {
     if (!p.charter) continue;
     if (p.charter === 'company') {
-      const due = Math.max(cfg.charters.companyDividendMin, Math.floor(p.money / 10) * cfg.charters.companyDividendPerFull10);
+      // SHIPPED FACT (verified in numbers-2.1.0): the Company dividend is
+      // an OBLIGATION the Company player PAYS OUT each Winter —
+      // max(min, £1 per full £10 of cash held) — and the money is
+      // destroyed (paid to the bank). Shortfall costs Influence.
+      const shCfg = (cfg.lab15 && cfg.lab15.shares)
+        || (cfg.lab17 && cfg.lab17.unified ? { price: cfg.lab17.unified.sharePrice || 4 } : null);
+      let due = Math.max(cfg.charters.companyDividendMin, Math.floor(p.money / 10) * cfg.charters.companyDividendPerFull10);
+      game.stats.dividendDueTotal += due;
+      if (cfg.lab17 && cfg.lab17.unified) {
+        // V17: 3-share unified distribution (waivers + redirects).
+        const wBefore = game.stats.dividendWaived, rBefore = game.stats.dividendRedirected;
+        const owedAmt = distributeDividendUnified(game, p, due);
+        const waivedAmt = game.stats.dividendWaived - wBefore, redirAmt = game.stats.dividendRedirected - rBefore;
+        if (due > 0) logLine(game, ptag(p) + ' Company dividend: £' + due + ' due on cash held — £' + owedAmt + ' owed to the bank' +
+          (waivedAmt > 0 ? ', £' + waivedAmt + ' waived by own shares' : '') +
+          (redirAmt > 0 ? ', £' + redirAmt + ' paid out to shareholders' : '') + '.');
+        continue;
+      }
+      if (shCfg && cfg.lab16 && cfg.lab16.waiver) {
+        // V16 waiver model: self-held slices are not due (function
+        // charges, penalizes and distributes). Full buy-out included.
+        distributeDividendWaiver(game, p, due);
+        continue;
+      }
+      // V15 buy-out (strong version): a Company player holding BOTH own
+      // shares has fully internalized the venture — no dividend is due.
+      if (shCfg && p.ventureShares.every(s => s === 'self')) due = 0;
       const paid = Math.min(p.money, due);
       p.money -= paid;
       if (paid < due) p.influence = Math.max(0, p.influence - (due - paid));
+      p.dividendPaidTotal += paid;
+      if (shCfg) distributeDividend(game, p, paid);
+      else game.stats.dividendDestroyed += paid;
     } else if (p.charter === 'royal') {
       const mine = claimedBy(game, p.id);
       const totalControl = mine.reduce((n, t) => n + t.control, 0);
@@ -1011,9 +1489,17 @@ function feedTerritory(game, p, t, count, farmFed) {
   // V11: a staffed farm feeds up to farmFeedLimit residents free (unlimited
   // when unconfigured); during Starving Time farms don't feed free at all.
   if (farmFed && !starving) {
-    const freeFed = Math.min(farmFeedLimit(game), count);
+    const freeFed = Math.min(farmFeedLimit(game, p), count);
     billable = count - freeFed;
     game.stats.feedingSavedByFarms += freeFed * rate;
+  }
+  // V14 L3: prepaid Provisions feed expedition members free in the first
+  // winter (the starving round); cover is consumed as it is used.
+  if (starving && p.provisionsCover > 0) {
+    const covered = Math.min(p.provisionsCover, billable);
+    billable -= covered;
+    p.provisionsCover -= covered;
+    game.stats.provisionsCovered += covered;
   }
   if (flags(p).feedingDiscount && billable > 0) billable = Math.max(0, billable - Math.floor(billable / 3)); // Swedish — V12 re-base: discount computed on the post-farm billable count, so it no longer stacks on top of the farm's free feed (V11 arm-D spike)
   const cost = billable * rate;
@@ -1040,9 +1526,16 @@ function feedGroup(game, p, t, mine, farmFed) {
   const rate = cfg.winter.feedingCostPerPerson * (starving ? cfg.winter.starvingTimeMultiplier : 1);
   let billable = mine.length;
   if (farmFed && !starving) {
-    const freeFed = Math.min(farmFeedLimit(game), mine.length);
+    const freeFed = Math.min(farmFeedLimit(game, p), mine.length);
     billable = mine.length - freeFed;
     game.stats.feedingSavedByFarms += freeFed * rate;
+  }
+  // V14 L3: prepaid Provisions (first winter only), as in feedTerritory.
+  if (starving && p.provisionsCover > 0) {
+    const covered = Math.min(p.provisionsCover, billable);
+    billable -= covered;
+    p.provisionsCover -= covered;
+    game.stats.provisionsCovered += covered;
   }
   if (flags(p).feedingDiscount && billable > 0) billable = Math.max(0, billable - Math.floor(billable / 3)); // Swedish — V12 re-base, as in feedTerritory
   const cost = billable * rate;
@@ -1648,6 +2141,24 @@ function* runInteractive({ cfg, seed, playerSpecs }) {
     yield* covenantDecisionPoints(game);
     phaseHarvest(game);
     yield* phaseWinter(game);
+    // LAB (charter-ready-start): end-of-round-5 snapshot per player.
+    if (game.round === 5 && !game.labSnap5) {
+      game.labSnap5 = game.players.map(p => {
+        let farms = 0, churches = 0, unis = 0, america = 0;
+        for (const t of Object.values(game.territories)) {
+          if (t.claim !== p.id) continue;
+          if (t.buildings.includes('farm')) farms++;
+          if (t.buildings.includes('church')) churches++;
+          if (t.buildings.includes('university')) unis++;
+          america += ownedIn(t, p.id);
+        }
+        return { farms, churches, unis, money: p.money, home: p.home, america, totalPeople: p.home + america };
+      });
+    }
+    // LAB (V15): snapshot at the Era-3 boundary (after Winter of round 11).
+    if (game.round === 11 && !game.labSnapEra3) {
+      game.labSnapEra3 = game.players.map(p => ({ landed: p.hasLanded, home: p.home, money: p.money }));
+    }
     game.influenceByRound.push(game.players.map(p => p.influence));
     const anyoneAtTrigger = game.players.some(p => p.influence >= effCfg.influence.trackTrigger);
     if (game.round >= 14 || game.finalRoundActive) {
@@ -1674,6 +2185,14 @@ function* runInteractive({ cfg, seed, playerSpecs }) {
       covenantsHeld: { ...p.covenants }, covenantsEverSet: [...p.covenantsEverSet],
       shelterPointsEarned: p.shelterPointsEarned, firstVoyageRound: p.firstVoyageRound,
       landingPeople: p.landingPeople, landingMoney: p.landingMoney,
+      foundingBuild: p.foundingBuild, provisionsBought: p.provisionsBought, // V14
+      subscriptionShares: p.subscriptionShares, subscriptionPaidOff: p.subscriptionPaidOff, // V14 L4
+      shareIncome: p.shareIncome, sharesBoughtCount: p.sharesBoughtCount, // V15
+      founderSharesAtSailing: p.founderSharesAtSailing, charterLocked: p.charterLocked, // V17
+      ladderRungs: { ...p.ladderRungs }, // V17
+      shareSpent: p.shareSpent, buybacksDone: p.buybacksDone,
+      dividendPaidTotal: p.dividendPaidTotal, ventureShares: [...p.ventureShares],
+      homeAtEnd: p.home,
       tableauCount: p.tableau.length,
     };
   });
@@ -1688,7 +2207,7 @@ module.exports = {
   farmYieldFor, farmFeedsTerritory, farmFeedLimit,
   actionAllotment, covenantEligible, EUROPE_ACTIONS, AMERICA_ACTIONS,
   missionEligible, missionTargetsIn, claimCondition, boilThreshold,
-  endgameBreakdown, largestDenominationPoints,
+  endgameBreakdown, largestDenominationPoints, founderShareCount,
 };
 
   return module.exports;

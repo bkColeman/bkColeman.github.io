@@ -27,7 +27,7 @@ window.CCCModules['numbers'] = {
     "universityCost": 12,
     "universityMinResidents": 4
   },
-  "candidate": "leaner-0.11",
+  "candidate": "leaner-0.12",
   "charters": {
     "bonusTiers": {
       "tier1Rounds1to3": {
@@ -111,6 +111,19 @@ window.CCCModules['numbers'] = {
     "trackTrigger": 13,
     "university": 4
   },
+  "investStructure": "hybrid",
+  "lab15": {
+    "era3Shutdown": true
+  },
+  "lab16": {
+    "turnBased": true,
+    "waiver": true
+  },
+  "lab17": {
+    "unified": {
+      "sharePrice": 4
+    }
+  },
   "passage": {
     "baseCrossingCapacity": 4,
     "capacityUpgradeCost": 5,
@@ -173,9 +186,9 @@ window.CCCModules['numbers'] = {
   "rulesVersion": "leaner-america-1",
   "start": {
     "homeCapacity": 8,
-    "homePeople": 2,
+    "homePeople": 4,
     "marketPoolSize": 7,
-    "money": 4,
+    "money": 10,
     "tableauSlots": 6
   },
   "twoPlayer": {
@@ -183,7 +196,7 @@ window.CCCModules['numbers'] = {
       "firstVoyageMinPeople": 5
     }
   },
-  "version": "numbers-2.1.0",
+  "version": "numbers-2.2.0",
   "winter": {
     "catholicEstablishmentExtraPerClaimed": 0,
     "feedingCostPerPerson": 1,
