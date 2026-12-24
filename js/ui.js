@@ -123,6 +123,19 @@ function drive(answer) {
     const pl = { plan: 'Phase 1: Actions — planning', charter: 'Phase 2: Voyages — signing a charter', boil: 'Phase 4: Winter — boil-over', draft: 'Phase 4: Winter — the Exodus draft', covenant: 'Covenant decision' }[S.req.kind];
     if (pl) S.phaseLabel = pl;
     if (S.autoplay) { step = S.gen.next(autoAnswer(S.req)); continue; }
+    // Covenant gate (Playtest-5 fix): the engine asks EVERY player about
+    // EVERY region at a covenant decision point — bot policies answer
+    // invisibly and the engine only applies an answer that passes
+    // covenantEligible. A human must only be PROMPTED when they could
+    // actually set a covenant in that region (eligible for at least one
+    // policy, per the engine's own check); otherwise answer "no" silently,
+    // which is exactly what an ineligible answer does in the engine.
+    if (S.req.kind === 'covenant') {
+      const cg = S.req.game, cp = cg.players[S.req.playerId], crid = S.req.args.regionId;
+      const canSet = ['establishment', 'community', 'toleration']
+        .some(pol => E.covenantEligible(cg, cp, crid, pol));
+      if (!canSet) { step = S.gen.next(null); continue; }
+    }
     // Hot-seat privacy gate: plans are simultaneous/secret, so pass the device.
     const humanCount = S.seats.filter(s => s.type === 'human').length;
     S.gateFor = (S.req.kind === 'plan' && humanCount > 1) ? S.req.playerId : -1;
@@ -531,8 +544,18 @@ function mapHTML(game) {
       } else if (t.residents.length) {
         own = t.residents.filter(r => typeof r.owner === 'number').length;
         mins = t.residents.length - own;
-        sub = `${t.residents.length} people here`;
-        status = `unclaimed — presence only, ${t.residents.length} people here`;
+        // Name the seeded Native explicitly (Playtest-5 fix): at game start
+        // every Refuge holds one Native resident and nobody else — a bare
+        // "1 people here" read as settlers starting in the New World.
+        const natives = t.residents.filter(r => r.native).length;
+        const settlers = t.residents.length - natives;
+        if (!settlers && natives) {
+          sub = natives === 1 ? '1 Native resident' : `${natives} Native residents`;
+          status = `unclaimed — no settlers here; ${natives === 1 ? 'a seeded Native resident waits' : `${natives} seeded Native residents wait`} at this Refuge`;
+        } else {
+          sub = `${t.residents.length} people here${natives ? ` · ${natives} Native` : ''}`;
+          status = `unclaimed — presence only, ${t.residents.length} people here${natives ? ` (including ${natives} Native resident${natives === 1 ? '' : 's'})` : ''}`;
+        }
         dashed = true;
       }
       terrInfo[tid] = { own, mins, sub, occupied: t.residents.length > 0, neutral: t.claim === 'neutral', claimed: typeof t.claim === 'number' };
