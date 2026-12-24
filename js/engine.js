@@ -5,8 +5,8 @@ window.CCCModules['engine'] = (function () {
   function require(name) { return window.CCCModules[String(name).replace(/^\.\//, '')]; }
 'use strict';
 // ============================================================================
-// Church, Charter & Covenant — INTERACTIVE browser engine (numbers-2.0.0 /
-// leaner-0.10). Adapted from the simulator engine by converting the game
+// Church, Charter & Covenant — INTERACTIVE browser engine (numbers-2.1.0 /
+// leaner-0.11). Adapted from the simulator engine by converting the game
 // loop and every policy-calling function into generators: a human player's
 // decisions are yielded to the UI driver as {kind, playerId, args, game}
 // requests; a bot's decisions are answered synchronously by the same policy
@@ -160,6 +160,10 @@ function createGame({ cfg, seed, playerSpecs }) {
              tolerationProsperityPaid: 0, universitiesBuilt: 0, churchesBuilt: 0,
              tolerationWinters: 0, exilesInTolerationWinters: 0, holderDraftPicks: 0, holderNonKinPicks: 0,
              attritionDeaths: 0, uniBuilders: [], attractionDrafts: 0,
+             boilResponses: { expel: 0, suppress: 0, standdown: 0 }, boilResponsesByPlayer: {},
+             pressureRelieved: 0, draftRegionWinters: 0, draftContestedWinters: 0, draftPickerSlots: 0,
+             migrateFlows: {}, migrateDistSum: 0, migrateMoves: 0,
+             firstLanderPlayer: null, firstLandingRoundGame: null, firstLandingTaxPaid: 0, carolinasClaimRound: null,
              growth: { voyage: 0, packet: 0, missionConvert: 0, winterConvert: 0, draft: 0, recruit: 0, muster: 0,
                        nativeMissionConvert: 0, nativeWinterConvert: 0 },
              growthByEra: { 1: {}, 2: {}, 3: {} },
@@ -169,7 +173,12 @@ function createGame({ cfg, seed, playerSpecs }) {
              targetSnap: { 1: { rounds: 0, eligible: 0, reachable: 0, native: 0 },
                            2: { rounds: 0, eligible: 0, reachable: 0, native: 0 },
                            3: { rounds: 0, eligible: 0, reachable: 0, native: 0 } },
-             firstLandingTerritory: {}, refugeFirstLandings: 0 },
+             firstLandingTerritory: {}, refugeFirstLandings: 0,
+             capIntendedFull: 0, capTrimmedPeople: 0, capLandingFizzles: 0,
+             capBlockedMigrate: 0, capBlockedDraft: 0, capPacketWaits: 0, capMinoritySkipped: 0,
+             farmYieldIncome: 0, harvestIncome: 0, farmHarvestsByTier: {}, farmsBuiltByTerritory: {},
+             feedingPaid: 0, feedingSavedByFarms: 0,
+             everClaimedTerr: {} },
     actionSpend: { 1: { europe: 0, america: 0, voyage: 0 }, 2: { europe: 0, america: 0, voyage: 0 }, 3: { europe: 0, america: 0, voyage: 0 } },
     actionUsage: { 1: {}, 2: {}, 3: {} },
     influenceByRound: [],
@@ -264,6 +273,32 @@ function flags(p) {
 
 // ------------------------------------------------------------- board reads
 function ownedIn(t, pid) { return t.residents.filter(r => r.owner === pid).length; }
+// V9: territory population cap (config rules.territoryCap; absent = no cap).
+// Counts EVERY resident: owner's people, minorities, dissenters, sheltered
+// exiles, seeded natives.
+function territoryCap(game) { const c = game.cfg.rules && game.cfg.rules.territoryCap; return (c === null || c === undefined) ? Infinity : c; }
+function roomIn(game, t) { return territoryCap(game) - t.residents.length; }
+// V10: per-territory printed farm yields (config production.farmYieldByTerritory;
+// absent entry = flat production.farmYield, the 0.10 behavior). Cash-crop
+// territories (production.cashCropTerritories, when production.cashCropNoFeed
+// is on) earn their yield but a farm there does NOT feed its territory free.
+function farmYieldFor(game, t) {
+  const m = game.cfg.production && game.cfg.production.farmYieldByTerritory;
+  return (m && m[t.id] !== undefined) ? m[t.id] : game.cfg.production.farmYield;
+}
+function farmFeedsTerritory(game, t) {
+  const prod = game.cfg.production || {};
+  if (!prod.cashCropNoFeed) return true;
+  return !(prod.cashCropTerritories || []).includes(t.id);
+}
+// V11: farm feed limit (config production.farmFeedLimit; absent = unlimited,
+// the pre-V11 behavior). A staffed farm feeds at most this many residents of
+// its territory free at Winter; the rest pay as normal. Cash-crop farms feed
+// 0 regardless (farmFeedsTerritory false -> farmFed false at the call site).
+function farmFeedLimit(game) {
+  const L = game.cfg.production && game.cfg.production.farmFeedLimit;
+  return (L === null || L === undefined) ? Infinity : L;
+}
 function minoritiesIn(t, ownerChurch) { return t.residents.filter(r => r.faith !== ownerChurch); }
 function bumpGrowth(game, kind, n) {
   if (!n) return;
@@ -362,6 +397,8 @@ function refreshClaim(game, t) {
   game.stats.claimChanges++;
   if (typeof next === 'number') {
     game.stats.claimsEstablished++;
+    game.stats.everClaimedTerr[t.id] = true;
+    if (t.region === 'carolinas' && game.stats.carolinasClaimRound === null) game.stats.carolinasClaimRound = game.round;
     const p = game.players[next];
     if (!p.claimedEver.has(t.id)) {
       p.claimedEver.add(t.id);
@@ -617,6 +654,7 @@ function execBuild(game, p, intent) {
   }
   if (intent.building === 'university') { p.influence += cfg.influence.university; game.stats.universitiesBuilt++; game.stats.uniBuilders.push({ charter: p.charter, church: p.churchId, toleration: Object.values(p.covenants).includes('toleration') }); }
   if (intent.building === 'church') game.stats.churchesBuilt++;
+  if (intent.building === 'farm') game.stats.farmsBuiltByTerritory[t.id] = (game.stats.farmsBuiltByTerritory[t.id] || 0) + 1; // V10
   return true;
 }
 
@@ -687,12 +725,15 @@ function execMigrate(game, p, intent) {
     if (distance(game, mv.from, mv.to) > maxDist) continue;
     const count = Math.min(mv.count | 0, maxPeople - moved);
     for (let i = 0; i < count; i++) {
-      if (moveOnePerson(game, p, from, to)) { moved++; game.stats.peopleMoved++; }
+      if (moveOnePerson(game, p, from, to)) { moved++; game.stats.peopleMoved++;
+        const fk = mv.from + '>' + mv.to; game.stats.migrateFlows[fk] = (game.stats.migrateFlows[fk] || 0) + 1;
+        game.stats.migrateDistSum += distance(game, mv.from, mv.to); game.stats.migrateMoves++; }
     }
   }
   return moved > 0;
 }
 function moveOnePerson(game, p, from, to) {
+  if (roomIn(game, to) <= 0) { game.stats.capBlockedMigrate++; return false; } // V9 cap
   // Exclusivity: rivals' own people may not enter a claimed territory.
   if (to.claim !== null && to.claim !== p.id) { game.stats.contestedMigrate++; return false; }
   // Move your own people: own-faith first, then drafted, then others.
@@ -728,8 +769,9 @@ function sailOnce(game, p, intent) {
   if (n <= 0) { game.stats.fizzles++; return; }
   let targetId = intent.target;
   let t = game.territories[targetId];
-  const validTarget = (x) => x && regionUnlocked(game, x.region) &&
+  const validTarget = (x) => x && regionUnlocked(game, x.region) && roomIn(game, x) > 0 &&
     (x.claim === p.id || (x.claim === null && D.TERRITORIES[x.id].traits.includes('landing')));
+  if (t && roomIn(game, t) <= 0) game.stats.capIntendedFull++; // V9: intended landing full
   if (!validTarget(t)) {
     const region = t ? t.region : null;
     if (t && t.claim !== null && t.claim !== p.id) game.stats.contestedVoyage++;
@@ -737,14 +779,26 @@ function sailOnce(game, p, intent) {
     if (!alt) return; // stay Home, nothing charged
     targetId = alt; t = game.territories[targetId];
   }
-  if (p.money < costs.passageTotal(game.cfg, p, n)) {
-    while (n > 0 && costs.passageTotal(game.cfg, p, n) > p.money) n--;
+  const firstExpedition = !p.firstVoyageDone;
+  // V7 Job B: early-passage premium (config firstLanding.earlyPremiumPerPerson,
+  // applies to any first expedition sailing before beforeRound).
+  const epp = game.cfg.firstLanding || null;
+  const premiumPer = (epp && firstExpedition && game.round < (epp.beforeRound || 0)) ? (epp.earlyPremiumPerPerson || 0) : 0;
+  const totalCost = (k) => costs.passageTotal(game.cfg, p, k) + premiumPer * k;
+  if (p.money < totalCost(n)) {
+    while (n > 0 && totalCost(n) > p.money) n--;
     if (n <= 0) { game.stats.fizzles++; return; }
   }
-  const firstExpedition = !p.firstVoyageDone;
+  // V9 cap: a landing may not put more people into a territory than it can hold.
+  const space = roomIn(game, t);
+  if (space <= 0) { game.stats.fizzles++; game.stats.capLandingFizzles++; return; }
+  if (n > space) {
+    game.stats.capTrimmedPeople += n - space;
+    n = space;
+  }
   const minPeople = game.cfg.passage.firstVoyageMinPeople || 0;
-  if (firstExpedition && n < minPeople) { game.stats.fizzles++; return; } // expedition too small to sail
-  p.money -= costs.passageTotal(game.cfg, p, n);
+  if (firstExpedition && n < minPeople) { game.stats.fizzles++; if (n < (intent.people | 0)) game.stats.capLandingFizzles++; return; } // expedition too small to sail
+  p.money -= totalCost(n);
   p.home -= n;
   for (let i = 0; i < n; i++) t.residents.push({ faith: p.churchId, owner: p.id, drafted: false });
   if (firstExpedition && (game.cfg.passage.firstVoyageAttrition || 0) > 0) {
@@ -767,6 +821,15 @@ function sailOnce(game, p, intent) {
   p.hasLanded = true;
   if (p.starvingRound === null) p.starvingRound = game.round;
   if (p.firstVoyageRound === null) p.firstVoyageRound = game.round;
+  if (firstExpedition && game.stats.firstLanderPlayer === null) {
+    game.stats.firstLanderPlayer = p.id; game.stats.firstLandingRoundGame = game.round;
+    // V7 Job B: one-time tax on the game's first landing before beforeRound.
+    const tax = game.cfg.firstLanding || null;
+    if (tax && tax.taxAmount > 0 && game.round < (tax.beforeRound || 0)) {
+      const paid = Math.min(tax.taxAmount, p.money);
+      p.money -= paid; game.stats.firstLandingTaxPaid += paid;
+    }
+  }
   logLine(game, ptag(p) + ' landed ' + n + ' people at ' + D.TERRITORIES[targetId].name + '.');
   p.firstVoyageDone = true;
   game.stats.voyages++;
@@ -780,12 +843,15 @@ function registerArrivals(game, p, n, t) {
   p.arrivalRemainder = total - due * perFull;
   if (due <= 0) return;
   const pool = dissenterPoolFaiths(game);
+  let landedMinorities = 0; // PRESENTATION-ONLY counter for the log line
   for (let i = 0; i < due; i++) {
+    if (roomIn(game, t) <= 0) { game.stats.capMinoritySkipped++; continue; } // V9 cap
     t.residents.push({ faith: game.rng.pick(pool), owner: null, drafted: false });
     game.ledger.created++;
     game.stats.minoritiesLanded++;
+    landedMinorities++;
   }
-  logLine(game, due + ' minority settler' + (due > 1 ? 's' : '') + ' came ashore with the crossing at ' + D.TERRITORIES[t.id].name + '.');
+  if (landedMinorities > 0) logLine(game, landedMinorities + ' minority settler' + (landedMinorities > 1 ? 's' : '') + ' came ashore with the crossing at ' + D.TERRITORIES[t.id].name + '.');
 }
 
 // ============================================================ PHASE 3: harvest
@@ -794,11 +860,15 @@ function phaseHarvest(game) {
   for (const p of game.players) {
     if (p.home < cfg.start.homeCapacity) { p.home++; game.ledger.created++; bumpGrowth(game, 'muster', 1); } // muster
   }
+  const moneyBefore = game.players.map(p => p.money); // V10 harvest-income accounting
   for (const t of Object.values(game.territories)) {
     if (typeof t.claim !== 'number') continue;
     const p = game.players[t.claim];
     if (staffed(game, t, 'farm')) {
-      p.money += cfg.production.farmYield
+      const y = farmYieldFor(game, t); // V10 printed yield (flat 0.10 fallback)
+      game.stats.farmYieldIncome += y;
+      game.stats.farmHarvestsByTier[y] = (game.stats.farmHarvestsByTier[y] || 0) + 1;
+      p.money += y
         + (flags(p).farmBonus ? ((cfg.production.farmBonusByChurch || {})[p.churchId] || cfg.production.swedishFarmBonus || 0) : 0)
         + (p.charter === 'company' ? (cfg.production.companyFarmBonus || 0) : 0) // Company cascade: plantations
         + harvestBonusFor(p, 'farm');
@@ -824,22 +894,25 @@ function phaseHarvest(game) {
   // strongest. Feeds the mixed-ships rule like a Voyage.
   for (const p of game.players) {
     if (!p.hasLanded) continue;
-    const mine = claimedBy(game, p.id);
+    const mineAll = claimedBy(game, p.id);
+    const mine = mineAll.filter(t => roomIn(game, t) > 0); // V9 cap
     let dest = mine.find(t => staffed(game, t, 'farm')) || mine[0] || null;
+    let presenceCandidate = false;
     if (!dest) {
       let bestN = 0;
       for (const t of Object.values(game.territories)) {
         const n = ownedIn(t, p.id);
-        if (n > bestN && t.claim === null) { bestN = n; dest = t; }
+        if (n > bestN && t.claim === null) { presenceCandidate = true; if (roomIn(game, t) > 0) { bestN = n; dest = t; } }
       }
     }
-    if (!dest) continue;
+    if (!dest) { if (mineAll.length || presenceCandidate) game.stats.capPacketWaits++; continue; } // waits at Home
     dest.residents.push({ faith: p.churchId, owner: p.id, drafted: false });
     game.ledger.created++;
     bumpGrowth(game, 'packet', 1);
     registerArrivals(game, p, 1, dest);
     refreshClaim(game, dest);
   }
+  game.players.forEach((p, i) => { game.stats.harvestIncome += Math.max(0, p.money - moneyBefore[i]); }); // V10
 }
 
 // ============================================================ PHASE 4: winter
@@ -901,7 +974,8 @@ function winterFeeding(game) {
     if (t.claim === 'neutral') continue;
     if (typeof t.claim === 'number') {
       const p = game.players[t.claim];
-      feedTerritory(game, p, t, t.residents.length, staffed(game, t, 'farm'));
+      // V10: a cash-crop farm earns but does not feed (tradeoff flavor).
+      feedTerritory(game, p, t, t.residents.length, staffed(game, t, 'farm') && farmFeedsTerritory(game, t));
       refreshClaim(game, t);
     } else {
       // unowned minorities in unclaimed territory have no one to feed them
@@ -927,12 +1001,19 @@ function feedTerritory(game, p, t, count, farmFed) {
   const starving = p.starvingRound === game.round;
   const rate = cfg.winter.feedingCostPerPerson * (starving ? cfg.winter.starvingTimeMultiplier : 1);
   let billable = count;
-  if (farmFed && !starving) billable = 0;
-  if (flags(p).feedingDiscount && billable > 0) billable -= Math.floor(count / 3); // Swedish
+  // V11: a staffed farm feeds up to farmFeedLimit residents free (unlimited
+  // when unconfigured); during Starving Time farms don't feed free at all.
+  if (farmFed && !starving) {
+    const freeFed = Math.min(farmFeedLimit(game), count);
+    billable = count - freeFed;
+    game.stats.feedingSavedByFarms += freeFed * rate;
+  }
+  if (flags(p).feedingDiscount && billable > 0) billable = Math.max(0, billable - Math.floor(billable / 3)); // Swedish — V12 re-base: discount computed on the post-farm billable count, so it no longer stacks on top of the farm's free feed (V11 arm-D spike)
   const cost = billable * rate;
-  if (p.money >= cost) { p.money -= cost; return; }
+  if (p.money >= cost) { p.money -= cost; game.stats.feedingPaid += cost; return; }
   const affordable = Math.floor(p.money / rate);
   p.money -= affordable * rate;
+  game.stats.feedingPaid += affordable * rate;
   let lost = billable - affordable;
   game.stats.starvations += lost;
   game.stats.starvationsByPlayer[p.id] = (game.stats.starvationsByPlayer[p.id] || 0) + lost;
@@ -951,12 +1032,17 @@ function feedGroup(game, p, t, mine, farmFed) {
   const starving = p.starvingRound === game.round;
   const rate = cfg.winter.feedingCostPerPerson * (starving ? cfg.winter.starvingTimeMultiplier : 1);
   let billable = mine.length;
-  if (farmFed && !starving) billable = 0;
-  if (flags(p).feedingDiscount && billable > 0) billable -= Math.floor(mine.length / 3);
+  if (farmFed && !starving) {
+    const freeFed = Math.min(farmFeedLimit(game), mine.length);
+    billable = mine.length - freeFed;
+    game.stats.feedingSavedByFarms += freeFed * rate;
+  }
+  if (flags(p).feedingDiscount && billable > 0) billable = Math.max(0, billable - Math.floor(billable / 3)); // Swedish — V12 re-base, as in feedTerritory
   const cost = billable * rate;
-  if (p.money >= cost) { p.money -= cost; return; }
+  if (p.money >= cost) { p.money -= cost; game.stats.feedingPaid += cost; return; }
   const affordable = Math.floor(p.money / rate);
   p.money -= affordable * rate;
+  game.stats.feedingPaid += affordable * rate;
   let lost = billable - affordable;
   game.stats.starvations += lost;
   game.stats.starvationsByPlayer[p.id] = (game.stats.starvationsByPlayer[p.id] || 0) + lost;
@@ -1073,6 +1159,12 @@ function* winterPressure(game) {
       if (canDepart || p.money >= game.cfg.actions.boilSuppressCost) {
         resp = yield* decide(game, p, 'boil', { territory: t.id, canDepart });
       }
+      const effResp = (resp === 'expel' && canDepart) ? 'expel'
+        : (resp === 'suppress' && p.money >= game.cfg.actions.boilSuppressCost) ? 'suppress' : 'standdown';
+      game.stats.boilResponses[effResp]++;
+      const bp = game.stats.boilResponsesByPlayer[p.id] = game.stats.boilResponsesByPlayer[p.id] || { expel: 0, suppress: 0, standdown: 0 };
+      bp[effResp]++;
+      game.stats.pressureRelieved += (effResp === 'expel') ? th : t.pressure;
       logLine(game, ptag(p) + "'s people at " + D.TERRITORIES[t.id].name + ' boiled over: ' +
         (resp === 'expel' && canDepart ? 'a dissenter departs into the Exodus.' : resp === 'suppress' && p.money >= game.cfg.actions.boilSuppressCost ? 'suppressed.' : 'stood down — Control falls.'));
       if (resp === 'expel' && canDepart) {
@@ -1107,8 +1199,9 @@ function draftEligible(game, p, regionId, pool) {
 }
 // House a drafted person; returns the territory housed in, or null.
 function placeDrafted(game, p, regionId, faith) {
-  const mine = claimedBy(game, p.id);
-  if (!mine.length) return null;
+  const mineAll = claimedBy(game, p.id);
+  const mine = mineAll.filter(t => roomIn(game, t) > 0); // V9 cap
+  if (!mine.length) { if (mineAll.length) game.stats.capBlockedDraft++; return null; }
   let dest = null;
   if (faith !== p.churchId) {
     // Toleration haven first: sheltering non-kin in your Toleration region
@@ -1146,6 +1239,10 @@ function* winterExodusDraft(game) {
   for (const regionId of game.regionsInPlay) {
     let pool = game.exodus[regionId];
     if (!pool.length) continue;
+    { const elig = game.players.filter(pp => draftEligible(game, pp, regionId, pool));
+      game.stats.draftRegionWinters++;
+      game.stats.draftPickerSlots += elig.length;
+      if (elig.length >= 2) game.stats.draftContestedWinters++; }
     const refugeTerr = D.REGION_TERRITORIES[regionId].find(id => D.TERRITORIES[id].traits.includes('refuge'));
     const refugeClaim = game.territories[refugeTerr].claim;
     const refugeOwner = typeof refugeClaim === 'number' ? refugeClaim : null;
@@ -1195,7 +1292,7 @@ function* winterExodusDraft(game) {
         const idx = yield* decide(game, p, 'draft', { pool: game.frontierPool.slice(), regionId: null });
         if (idx === null || idx === undefined || !game.frontierPool[idx]) continue;
         const faith = game.frontierPool[idx];
-        const cost = costs.draftCost(game.cfg, p, faith, game, regionId);
+        const cost = costs.draftCost(game.cfg, p, faith, game, null);
         if (p.money < cost) continue;
         const dest = placeDrafted(game, p, null, faith);
         if (!dest) continue;
@@ -1247,11 +1344,13 @@ function winterRevivalOrFounding(game) {
     const spot = spots.find(id => game.territories[id].claim === null);
     if (spot) {
       const t = game.territories[spot];
-      game.stats.neutralFounded += pool.length;
+      const room = Math.max(0, roomIn(game, t)); // V9 cap applies to founding too
+      const placed = pool.slice(0, room);
+      game.stats.neutralFounded += placed.length;
       logLine(game, 'Unclaimed exiles founded a frontier settlement at ' + D.TERRITORIES[spot].name + '.');
-      for (const f of pool) t.residents.push({ faith: f, owner: 'neutral', drafted: false });
+      for (const f of placed) t.residents.push({ faith: f, owner: 'neutral', drafted: false });
       refreshClaim(game, t);
-      game.exodus[regionId] = [];
+      game.exodus[regionId] = pool.slice(placed.length);
     }
   }
   if (era3 && game.players.length === 2 && game.frontierPool.length) {
@@ -1494,6 +1593,7 @@ function checkInvariants(game) {
       if (condHolders.length) problems.push(`${t.id} unclaimed but a player meets the claim condition`);
       if (t.residents.some(r => r.owner === 'neutral')) problems.push(`${t.id} unclaimed with neutral residents`);
     }
+    if (t.residents.length > territoryCap(game)) problems.push(`${t.id} residents ${t.residents.length} over cap ${territoryCap(game)}`);
     if (t.buildings.length === 0 && t.buildingOwner !== null) problems.push(`${t.id} buildingOwner set with no buildings`);
     if (t.buildings.length > 0 && typeof t.buildingOwner !== 'number') problems.push(`${t.id} buildings without a player owner`);
     if (t.control < 0 || t.control > 3) problems.push(`${t.id} control ${t.control}`);
@@ -1578,6 +1678,7 @@ module.exports = {
   createGame, runInteractive, checkInvariants, eraOf, costs, covenantOf, controlCeiling,
   claimedBy, claimedInRegion, ownedIn, minoritiesIn, adherentsInRegion, largestChurch,
   staffed, regionUnlocked, playerOrder, distance, totalPeople, crossingCapacity,
+  farmYieldFor, farmFeedsTerritory, farmFeedLimit,
   actionAllotment, covenantEligible, EUROPE_ACTIONS, AMERICA_ACTIONS,
   missionEligible, missionTargetsIn, claimCondition, boilThreshold,
   endgameBreakdown, largestDenominationPoints,
