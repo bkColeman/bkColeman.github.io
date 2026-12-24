@@ -542,7 +542,7 @@ function* phaseActions(game) {
     const allot = actionAllotment(p);
     const used = { europe: 0, america: 0 };
     const seen = new Set();
-    const eu = [], am = [];
+    const ordered = [];
     for (const intent of plans.get(p.id)) {
       const continent = EUROPE_ACTIONS.includes(intent.action) ? 'europe'
         : AMERICA_ACTIONS.includes(intent.action) ? 'america' : null;
@@ -556,18 +556,25 @@ function* phaseActions(game) {
       if (bucket) bucket[intent.action === 'voyage' ? 'voyage' : continent]++;
       const usage = game.actionUsage[eraOf(game.round)];
       usage[intent.action] = (usage[intent.action] || 0) + 1;
-      (continent === 'europe' ? eu : am).push(intent);
+      ordered.push(intent);
     }
-    validated.set(p.id, { eu, am });
+    validated.set(p.id, ordered);
   }
+  // Sequential resolution (Ben ruling, 2026-12-24): WITHIN a player's turn,
+  // their actions resolve one at a time IN THE ORDER GIVEN, each action's
+  // effects (money raised, people recruited, tableau discounts, capacity)
+  // landing before the next action is validated against live state — so
+  // Fundraise can pay for the Recruit/Invest/Build listed after it, and a
+  // spend listed BEFORE the Fundraise cannot use money not yet raised.
+  // Plans are still collected from every player before anyone resolves
+  // (simultaneity across players), players resolve in player order, and a
+  // Voyage intent only registers here — the ship sails in Phase 2.
+  // Bot policies never interleave continents (Europe intents are always
+  // listed before America intents), so for bot plans this single ordered
+  // loop is identical to the old Europe-bucket-then-America-bucket loops.
   for (const p of playerOrder(game)) {
-    for (const intent of validated.get(p.id).eu) {
+    for (const intent of validated.get(p.id)) {
       if (intent.action === 'voyage') { p.pendingVoyages.push(intent); continue; }
-      if (!executeAction(game, p, intent)) game.stats.fizzles++;
-    }
-  }
-  for (const p of playerOrder(game)) {
-    for (const intent of validated.get(p.id).am) {
       if (!executeAction(game, p, intent)) game.stats.fizzles++;
     }
   }
