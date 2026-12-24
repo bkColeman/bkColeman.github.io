@@ -1,11 +1,17 @@
 'use strict';
-/* Church, Charter & Covenant — playtest UI (numbers-2.1.0 / leaner-0.11).
+/* Church, Charter & Covenant — playtest UI (numbers-2.2.0 / leaner-0.12).
    Plain DOM, no framework. Drives the interactive engine generator:
    every yield is a human decision; this file renders it and feeds the
    answer back. Bots are answered inside the engine by their policies.
    Rules model: presence/claims (no settlements or camps). A territory is
    CLAIMED by a player with 2+ of their people there, or 1 of their
-   people + one of their buildings there; a lone person is presence only. */
+   people + one of their buildings there; a lone person is presence only.
+   Playtest-6: UNIFIED TURNS — Phase 1 runs one player at a time in seat
+   order from the rotating First Player, each player taking all their
+   actions against the live board; the unified Company share system
+   (founder shares, the landing ladder, dividend waivers/redirects, the
+   public market); Era 3 closes Europe (0 Europe actions); the honed
+   hybrid Invest deck (Granary / Tidewater Factor / Storehouse core). */
 const M = window.CCCModules;
 const E = M['engine'], D = M['data'], BOTS = M['bots'], RNG = M['rng'].RNG;
 const CFG = M['numbers'];
@@ -25,10 +31,12 @@ const CHURCH_BLURBS = {
 };
 const _T = CFG.charters.bonusTiers;
 const CHARTER_BLURBS = {
-  company: `Signing bonus by tier: £${_T.tier1Rounds1to3.company} (rounds 1–3), £${_T.tier2Rounds4to7.company} (rounds 4–7), £${_T.tier3Rounds8plus.company} (rounds 8+). Each Winter pay a dividend of £${CFG.charters.companyDividendPerFull10} per full £10 you hold; an unpaid dividend costs Influence. No free passage and no Invest discount.`,
+  company: `Signing bonus by tier: £${_T.tier1Rounds1to3.company} (rounds 1–3), £${_T.tier2Rounds4to7.company} (rounds 4–7), £${_T.tier3Rounds8plus.company} (rounds 8+). Each Winter pay a dividend of £${CFG.charters.companyDividendPerFull10} per full £10 you hold; an unpaid dividend costs Influence. No free passage and no Invest discount. A Company venture has 3 shares (see Company shares): before you sail you may buy your own founder shares — the first one locks your charter to Company — and after any Company sails, its unheld shares are buyable by anyone; each share another player holds pays them 1/3 of your dividend, and each share you hold yourself waives 1/3 of it.`,
   royal: `Signing bonus by tier: £${_T.tier1Rounds1to3.royal} (rounds 1–3), £${_T.tier2Rounds4to7.royal} (rounds 4–7), £${_T.tier3Rounds8plus.royal} (rounds 8+), plus one free Church and Govern £${CFG.charters.royalGovernDiscount} less. Each Winter pay a Crown fine of claimed territories − total Control (max £${CFG.charters.royalFineCap}); an unpaid fine costs Influence.`,
   compact: `No signing bonus and no obligations. You may set a covenant with just ${CFG.compact.minClaimed} claimed territory in a region (no plurality, no Church needed, ${CFG.compact.adherentFloor}+ adherents), gain +£${CFG.compact.winterClaimedIncome} each Winter per ${CFG.compact.winterClaimedIncomeDivisor} claimed territories, and your covenants score the standard amount at game end.`,
 };
+const SHARE_PRICE = (CFG.lab17 && CFG.lab17.unified && CFG.lab17.unified.sharePrice) || 4;
+const CORE_CARD_IDS = ['h-granary', 'h-tidewater-factor', 'h-storehouse'];
 const POLICY_BLURBS = {
   establishment: 'Establishment — Tax: at Harvest each of your claimed territories in the region pays Control × residents (max 1 resident counted). Control may reach 3. Other faiths\' claimed territories here gain +1 pressure each Winter.',
   community: 'Congregational Community — No tax. Control may reach 3; you boil over at 4. Minority residents in your claimed territories here generate half pressure (rounded down), and your staffed Churches here convert 1 extra each Winter. Endgame +1 per Church you hold in the region (max 3).',
@@ -38,7 +46,7 @@ const POLICY_NAMES = { establishment: 'Establishment', community: 'Congregationa
 const BOT_NAMES = Object.keys(BOTS.PERSONALITIES).concat(['random']);
 // What each phase is, what you decide, and why it matters.
 const PHASE_GUIDES = {
-  plan: '<b>Phase 1 — Actions.</b> Everyone plans secretly and simultaneously. Before you land in America you have <b>2 Europe actions</b>; from the round after landing, <b>1 Europe + 2 America actions</b> every round. Each action at most once per round. <i>Your</i> actions resolve one at a time <b>in the order you take them, each taking effect immediately</b> — Fundraise and the money can pay for your next action this same round; Migrate then Build claims and builds in a territory you reach this same round. Between players, Europe actions never contend; America actions resolve in player order. There is no founding action: 2+ of your people in a territory <b>claim</b> it (or 1 person + one of your buildings).',
+  plan: '<b>Phase 1 — Actions.</b> Players take <b>turns</b>: one player at a time, in seat order from the round\'s First Player (the marker rotates each round), takes <b>all</b> their actions against the live board — earlier players\' moves are already in place when your turn comes. Before you land in America you have <b>2 Europe actions</b>; from the round after landing, <b>1 Europe + 2 America actions</b> every round; in the Awakening (Era 3) <b>Europe is closed</b> — no Europe actions for anyone. Each action at most once per round. <i>Your</i> actions resolve one at a time <b>in the order you take them, each taking effect immediately</b> — Fundraise and the money can pay for your next action this same round; Migrate then Build claims and builds in a territory you reach this same round. Ships committed on your turn still sail together in Phase 2. There is no founding action: 2+ of your people in a territory <b>claim</b> it (or 1 person + one of your buildings).',
   charter: '<b>Phase 2 — Voyages.</b> Committed ships sail in player order and land the same round. The only decision here is signing your first charter.',
   boil: '<b>Phase 4 — Winter.</b> Obligations and feeding are automatic; then dissent pressure boils over and you choose the response. After Winter, read the Winter report below the board: who ate, who starved, who converted, and whose covenant fell.',
   draft: '<b>Phase 4 — Winter.</b> This Winter\'s exiles are drafted in turn, to be housed in a territory you claim. Sheltering your own faith (kin) grows your denomination; sheltering dissenters pays a Toleration holder at Harvest and game end.',
@@ -65,8 +73,12 @@ function faithLabel(f) {
 }
 function hasFlag(p, f) { return !!D.CHURCH_BY_ID[p.churchId].flags[f]; }
 function ptag(p) { return 'P' + (p.id + 1) + ' ' + churchName(p.churchId); }
-function allotmentOf(p) { return E.actionAllotment(p); }
-function actionsSummary(p) { const a = allotmentOf(p); return a.america ? '1 Europe + 2 America actions' : '2 Europe actions (not yet landed)'; }
+function allotmentOf(p, game) { return E.actionAllotment(p, game || S.game); }
+function actionsSummary(p, game) {
+  const a = allotmentOf(p, game);
+  if (a.europe === 0) return a.america ? 'Europe closed (Awakening) — America actions only' : 'Europe closed (Awakening) — no actions (never landed)';
+  return a.america ? '1 Europe + 2 America actions' : '2 Europe actions (not yet landed)';
+}
 function nowStamp() { return new Date().toLocaleTimeString('en-GB'); } // HH:MM:SS, local time
 // First-expedition minimum for THIS game: the engine deep-merges
 // cfg.twoPlayer over the base config in 2-player games, and game.cfg is
@@ -120,7 +132,7 @@ function drive(answer) {
     }
     S.req = step.value;
     S.focus = S.req.playerId;
-    const pl = { plan: 'Phase 1: Actions — planning', charter: 'Phase 2: Voyages — signing a charter', boil: 'Phase 4: Winter — boil-over', draft: 'Phase 4: Winter — the Exodus draft', covenant: 'Covenant decision' }[S.req.kind];
+    const pl = { plan: 'Phase 1: Actions — ' + ptag(S.req.game.players[S.req.playerId]) + "'s turn", charter: 'Phase 2: Voyages — signing a charter', boil: 'Phase 4: Winter — boil-over', draft: 'Phase 4: Winter — the Exodus draft', covenant: 'Covenant decision' }[S.req.kind];
     if (pl) S.phaseLabel = pl;
     if (S.autoplay) { step = S.gen.next(autoAnswer(S.req)); continue; }
     // Covenant gate (Playtest-5 fix): the engine asks EVERY player about
@@ -136,7 +148,8 @@ function drive(answer) {
         .some(pol => E.covenantEligible(cg, cp, crid, pol));
       if (!canSet) { step = S.gen.next(null); continue; }
     }
-    // Hot-seat privacy gate: plans are simultaneous/secret, so pass the device.
+    // Hot-seat gate: turns are public now (Playtest-6), but on a shared
+    // device each human still takes their own turn — pass it over.
     const humanCount = S.seats.filter(s => s.type === 'human').length;
     S.gateFor = (S.req.kind === 'plan' && humanCount > 1) ? S.req.playerId : -1;
     renderAll();
@@ -185,16 +198,20 @@ function renderSetup() {
     <p><button class="primary" onclick="startGame()">Start game</button></p>
   </div>
   <details class="help"><summary>How a round works</summary>
-    <p>Each round: <b>Phase 1 — Actions</b> (everyone plans simultaneously. Before landing: <b>2 Europe actions</b>
+    <p>Each round: <b>Phase 1 — Actions</b>, taken in <b>turns</b>: one player at a time, in seat order from the
+    round's First Player (rotating each round), takes all their actions against the live board. Before landing: <b>2 Europe actions</b>
     — Recruit, Fundraise, Invest, Voyage. From the round after you land: <b>1 Europe + 2 America actions</b>
-    — Build, Mission, Govern, Migrate. Each action at most once per round; no doubling). Your actions
+    — Build, Mission, Govern, Migrate. In the Awakening (Era 3, rounds 12–14) <b>Europe is closed</b>: no Europe
+    actions for anyone. Each action at most once per round; no doubling. Your actions
     resolve <b>in the order you choose them, each taking effect at once</b> — Fundraise first and the money can pay for
     your next action — so Migrate then Build claims and builds in a territory reached the same round.
+    You start with <b>£${CFG.start.money} and ${CFG.start.homePeople} people</b> at Home.
     There is no founding action: a territory is <b>claimed</b> by 2+ of your people there, or by 1 of your people
     plus one of your buildings there; a lone person is presence only. Your <b>first expedition</b> must land at
     least ${CFG.passage.firstVoyageMinPeople} people (${CFG.twoPlayer.passage.firstVoyageMinPeople} in a 2-player game) or the ship stays home. <b>Phase 2 — Voyages</b> (committed ships sail in player order and
     land the same round). <b>Phase 3 — Harvest</b> (farms, establishment tax, toleration prosperity, a settler musters at Home,
-    the packet boat brings a settler once you have landed). <b>Phase 4 — Winter</b> (charter obligations, feeding,
+    the packet boat brings a settler once you have landed). <b>Phase 4 — Winter</b> (charter obligations — Company
+    dividends are split by share ownership — feeding,
     dissent pressure and boil-overs, conversions, the Exodus draft, covenant collapse checks — followed by a
     Winter report). First to ${CFG.influence.trackTrigger} Influence triggers one final round; otherwise the game
     ends after round 14 (1750). Highest total after endgame points wins; a tie is a shared victory.</p>
@@ -268,7 +285,7 @@ function beginGame(seats, seed, autoplay) {
 function referenceHTML() {
   const I = CFG.influence, G = CFG.endgame, B = CFG.buildings, A = CFG.actions, P = CFG.passage;
   const rows = [
-    ['Your actions', `Before landing: <b>2 Europe actions</b> per round. From the round after landing: <b>1 Europe + 2 America actions</b>. Each action at most once per round. Europe: Recruit, Fundraise, Invest, Voyage. America: Build, Mission, Govern, Migrate. Your own actions resolve one at a time in the order you take them, each taking effect immediately (money raised can be spent on a later action the same round; money cannot be spent before it is raised). Between players, plans are simultaneous: Europe actions never contend, America actions resolve in player order, and a committed Voyage sails in Phase 2.`],
+    ['Your actions', `Phase 1 runs in <b>turns</b>: one player at a time, in seat order from the round's First Player (rotating), takes all their actions against the live board — earlier players' moves are already in place. Before landing: <b>2 Europe actions</b> per round. From the round after landing: <b>1 Europe + 2 America actions</b>. In Era 3 (the Awakening, rounds 12–14) <b>Europe is closed</b>: 0 Europe actions for everyone, landed or not — the last ships sail in Era 2. Each action at most once per round. Europe: Recruit, Fundraise, Invest, Voyage. America: Build, Mission, Govern, Migrate. Your own actions resolve one at a time in the order you take them, each taking effect immediately (money raised can be spent on a later action the same round; money cannot be spent before it is raised). A committed Voyage sails in Phase 2.`],
     ['Claiming territory', `A territory is <b>claimed</b> by the player with 2+ of their people there, OR 1 of their people + one of <i>their</i> buildings there. A lone person is <b>presence</b> only — no building, governing, or covenant plurality, and rivals may still enter. The claim lapses the moment neither condition holds. If a different player takes a territory, the previous owner's buildings there are <b>razed</b>; on a lapse to unclaimed, buildings persist inert and their owner may reclaim with 1 person. Claiming scores +${I.claim} Influence (once per territory per player). <b>Territory cap:</b> no territory may hold more than ${CFG.rules.territoryCap} residents in total (everyone counts — your people, minorities, dissenters, sheltered exiles, the seeded native). Ships, migrations, and the Exodus draft cannot add people to a full territory; a Voyage aimed at a full territory diverts to another Landing in its region or stays home, and the packet boat reroutes to a claimed territory with room, or waits at Home.`],
     ['Influence (on the track)', `Claim a territory +${I.claim} · first claim in a region +${I.firstClaimInRegion} more (banked at Winter if still claimed there) · Church +${I.church} · University +${I.university} · Largest Church in a region at an era break / game end +${I.majorityFirst}. Reaching ${I.trackTrigger} triggers one final round. (A Toleration holder's religion earns no Influence in that region.)`],
     ['Endgame points', `Largest denomination overall +${G.largestDenominationFirst} / +${G.largestDenominationSecond} · each covenant held +${G.covenantHeldEach} (Toleration +${G.tolerationCovenantExtra} more) · each sheltered dissenter +${G.shelteredDissenterEach} (max ${G.shelteredDissenterCap}) · Community: +${G.communityPerChurch} per Church you hold in the region (max ${G.communityCap}) · Toleration: +${G.tolerationPerShelteredInRegion} per dissenter sheltered in the region (max ${G.tolerationCap}) · Control held: each territory at Control 2 +${G.control2Each}, at Control 3 +${G.control3Each} · each University +${G.universityEach} (Anglicans +${G.anglicanUniversityExtra} more) · Swedish: +${G.swedishPerClaimedAbove3} per claimed territory above 3 (max ${G.swedishCap}) · leftover money converts at £${G.moneyPerInfluence} = 1 Influence (max +${G.moneyConversionCap}).`],
@@ -276,7 +293,8 @@ function referenceHTML() {
     ['Farm yields', `A staffed Farm pays its territory's printed yield at Harvest: ` +
       D.REGION_ORDER.map(rid => D.REGION_TERRITORIES[rid].map(tid => `${esc(D.TERRITORIES[tid].name)} £${(CFG.production.farmYieldByTerritory || {})[tid] ?? CFG.production.farmYield}` + ((CFG.production.cashCropTerritories || []).includes(tid) ? '*' : '')).join(' · ')).join(' &nbsp;|&nbsp; ') +
       `. <b>*Cash crop</b> (${(CFG.production.cashCropTerritories || []).map(tid => esc(D.TERRITORIES[tid].name)).join(', ')}): the farm earns its £5 but feeds <b>nobody</b> — tobacco and rice don't feed people. The grain £5s (Lancaster, Shenandoah) feed normally.`],
-    ['Europe actions', `Recruit: Era 1 £${A.recruitCostPerPerson}/person to Home (capacity ${CFG.start.homeCapacity}); from Era 2, at most ${A.recruitCapEra2Plus} person at £${A.recruitCostEra2Plus}. Fundraise +£${A.fundraiseBase} in Era 1, decaying to ⅔ then ⅓ in later eras (Separatists £${A.separatistFundraisePenalty} less). Invest: buy a card from your pool of ${CFG.start.marketPoolSize} distinct cards (dealt face-up at setup; bought cards leave an empty slot and the pool never refills; tableau limit ${CFG.start.tableauSlots}), or +${P.capacityUpgradeSize} crossing capacity for £${P.capacityUpgradeCost}. Voyage: once per round, £${P.costPerPerson}/person, up to your crossing capacity (base ${P.baseCrossingCapacity}); target your own claimed territory or an unclaimed Landing territory in an unlocked region; your <b>first expedition</b> must land at least ${P.firstVoyageMinPeople} people (${CFG.twoPlayer.passage.firstVoyageMinPeople} in a 2-player game) or it fizzles. Mixed ships: every full ${P.minorityPerFull} people you bring across (packet boat included), a minority-faith settler comes ashore with them.`],
+    ['Europe actions', `Recruit: Era 1 £${A.recruitCostPerPerson}/person to Home (capacity ${CFG.start.homeCapacity}); from Era 2, at most ${A.recruitCapEra2Plus} person at £${A.recruitCostEra2Plus}. Fundraise +£${A.fundraiseBase} in Era 1, decaying to ⅔ then ⅓ in later eras (Separatists £${A.separatistFundraisePenalty} less). Invest: buy a card from your pool of ${CFG.start.marketPoolSize} distinct cards (dealt face-up at setup; the Granary, Tidewater Factor and Storehouse core cards are always in the pool; bought cards leave an empty slot and the pool never refills; tableau limit ${CFG.start.tableauSlots}), or +${P.capacityUpgradeSize} crossing capacity for £${P.capacityUpgradeCost}, or buy a <b>share</b> (below). Voyage: once per round, £${P.costPerPerson}/person, up to your crossing capacity (base ${P.baseCrossingCapacity}); target your own claimed territory or an unclaimed Landing territory in an unlocked region; your <b>first expedition</b> must land at least ${P.firstVoyageMinPeople} people (${CFG.twoPlayer.passage.firstVoyageMinPeople} in a 2-player game) or it fizzles. Mixed ships: every full ${P.minorityPerFull} people you bring across (packet boat included), a minority-faith settler comes ashore with them.`],
+    ['Company shares', `Only <b>Company</b> ventures have shares — exactly <b>3</b> per venture, bought with the Invest action at £${SHARE_PRICE} each. <b>Founder shares:</b> while you are still in Europe, buy shares in your OWN future company (at most 1 per round). The first one <b>locks your charter to Company</b> — no choosing at sailing. At your first sailing, founder shares pay a ladder: 1 share +£6 landing purse · 2 shares a free Farm where you land · 3 shares passage at £2/person for that expedition. After landing, each founder share <b>waives 1/3</b> of your Company dividend (hold all 3 and no dividend is due). <b>The public market:</b> once a Company has sailed, its unheld shares can be bought by anyone (including its founder); a share held by another player pays <b>them</b> 1/3 of the dividend each Winter instead of the bank. A Company player may also <b>buy back</b> a share someone else holds (£${SHARE_PRICE} to the holder) to waive that slice again. Royal and Compact ventures have no shares.`],
     ['America actions', `Build (above). Mission: from your claimed territory with a staffed Church or University (in the Awakening, any claimed territory), convert eligible residents there or in an adjacent territory (sea lanes count; across region borders is fine) — strength 1, or 2 with a staffed University, +1 for Catholics. Eligible = not your faith and not a rival's own-faith adherent; natives and minorities qualify. A convert under your claim or in unclaimed territory becomes your person; under a rival/neutral claim only their faith changes. Govern: raise Control in your own claimed territory (to 1: £${CFG.govern.costToLevel['1']}, to 2: £${CFG.govern.costToLevel['2']} — ×${CFG.govern.noCovenantOrTolerationLevel2Multiplier} where the region has no covenant or a Toleration covenant — to 3: £${CFG.govern.costToLevel['3']}; Royal £${CFG.charters.royalGovernDiscount} less). Control caps at 2 unless an Establishment or Community covenant governs the region (then 3); Quakers cap at 2; Catholics cap at 1 inside another faith's Establishment. Migrate: move up to 6 of your own people (Quakers 8), each at most 2 territories (Quakers 3); the destination must not be claimed by a rival or neutral — people may pass through anything.`],
     ['Winter', `Feeding: the claim owner feeds <b>all</b> residents of a claimed territory at £${CFG.winter.feedingCostPerPerson}/person (a staffed Farm feeds the first ${CFG.production.farmFeedLimit} residents free — a cash-crop farm feeds none — except during your first Winter in America, your Starving winter, when farms don't feed free; the rate multiplier is ×${CFG.winter.starvingTimeMultiplier}). Swedish Lutherans: after farm feeding, a third of the remaining billable mouths eat free. In unclaimed territory you feed your own people; unowned minorities starve; natives feed themselves while their territory is unclaimed. Unpaid food costs people — minorities first. Pressure: a claimed territory at Control ≥1 gains pressure from its minority residents and Control each Winter, −1 with a staffed Church; at the boil-over threshold (3, or 4 for Anglicans / Community holders) you choose: Expel (free), Suppress (£${A.boilSuppressCost}), or Stand Down (Control −1). Toleration regions have no pressure and no boil-overs. Sheltering a drafted exile costs £${CFG.draft.kinCost} kin / £${CFG.draft.nonKinCost} non-kin (free for a Toleration holder). A seeded Native resident waits at each region's Refuge.`],
     ['Charters', `Company — ${esc(CHARTER_BLURBS.company)} Royal — ${esc(CHARTER_BLURBS.royal)} Compact — ${esc(CHARTER_BLURBS.compact)}`],
@@ -300,8 +318,10 @@ function renderAll() {
   el('standings').innerHTML = game.players.map(p => {
     const mine = E.claimedBy(game, p.id).length;
     return `<span class="standing-chip"><span class="dot" style="background:${SEAT_COLORS[p.id]}"></span><b>${esc(ptag(p))}</b>` +
+      `${p.id === game.firstPlayerIdx ? ' · <b>First Player</b>' : ''}${p.charterLocked && !p.charter ? ' · <b>charter locked: Company</b>' : ''}` +
       ` · Influence ${p.influence}/${CFG.influence.trackTrigger} · £${p.money} · ${mine} territor${mine === 1 ? 'y' : 'ies'} claimed</span>`;
-  }).join('');
+  }).join('') + (S.req && S.req.kind === 'plan' && !S.result
+    ? `<div class="small" style="margin-top:4px;">Turn order this round: ${E.playerOrder(game).map(q => q.id === S.req.playerId ? `<b>${esc(ptag(q))} (now)</b>` : esc(ptag(q))).join(' → ')}</div>` : '');
   // main
   let html = '';
   const guide = S.result ? PHASE_GUIDES.end : (S.req ? PHASE_GUIDES[S.req.kind] : '');
@@ -368,6 +388,7 @@ function winterReportHTML(game) {
   });
   if (prows.length) h += `<div style="margin-top:6px;"><b>Pressure changes</b>${prows.join('')}</div>`;
   const sections = [
+    ['Dividends & shares', lines.filter(l => l.includes('dividend') || l.includes('share'))],
     ['Boil-overs', lines.filter(l => l.includes('boiled over:'))],
     ['Conversions', lines.filter(l => l.includes('converted to'))],
     ['Covenants fallen', lines.filter(l => l.includes('has fallen'))],
@@ -439,11 +460,50 @@ function cardText(c) {
   const e = c.effect;
   switch (e.kind) {
     case 'actionBonus': return `+${e.amount} on your ${e.action} action`;
-    case 'discount': return `£${e.amount} off ${e.target} costs`;
+    case 'discount': return e.target === 'passage' ? `£${e.amount} off passage, per person` : `£${e.amount} off ${e.target} costs`;
     case 'harvestBonus': return e.building === 'claimed' ? `+£${e.amount} per claimed territory at Harvest` : `+£${e.amount} per staffed ${e.building} at Harvest`;
     case 'capacity': return `+${e.amount} crossing capacity`;
+    case 'missionStrength': return `your Missions convert +${e.amount} more resident`;
+    case 'feedBonus': return `your staffed Farms each feed +${e.amount} more resident free at Winter`;
     default: return '';
   }
+}
+// The unified Company share system, as one panel block for a player:
+// founder shares before sailing (with the ladder), the venture's 3
+// share slots after a Company charter, and shares held in others'
+// companies. ventureShares slots: 'self' | holder player id | null.
+function shareHTML(game, p) {
+  const vs = p.ventureShares || [];
+  const self = vs.filter(s => s === 'self').length;
+  const ext = vs.filter(s => typeof s === 'number').length;
+  const unissued = vs.filter(s => s === null).length;
+  let h = '';
+  if (!p.charter && self > 0) {
+    const rungs = ['+£6 landing purse', 'a free Farm where you land', 'passage at £2/person on the first expedition'];
+    h += `<div class="kv"><span><b>Founder shares: ${self} of 3</b> — charter <b>locked to Company</b>. Ladder at your first sailing: ${rungs.slice(0, self).join(' · ') || '—'}${self < 3 ? ` <span class="small">(next share adds: ${rungs[self]})</span>` : ''}</span></div>`;
+  }
+  if (p.charter === 'company') {
+    const holders = vs.map((s, i) => s === 'self' ? 'founder (waived)' : typeof s === 'number' ? `held by ${ptag(game.players[s])}` : 'unissued').join(' · ');
+    h += `<div class="kv"><span><b>Company shares (3):</b> ${esc(holders)}</span>` +
+      `<span>Dividend: ${self}/3 waived by your own shares${ext ? `, ${ext}/3 paid to shareholders` : ''}${unissued ? `, ${unissued}/3 to the bank` : ''}${self === 3 ? ' — <b>fully bought out: no dividend due</b>' : ''}</span></div>`;
+    if (p.firstVoyageDone && p.founderSharesAtSailing != null) {
+      const paid = [];
+      if (p.ladderRungs && p.ladderRungs.purse) paid.push('+£6 purse');
+      if (p.ladderRungs && p.ladderRungs.farm) paid.push('free Farm');
+      if (p.ladderRungs && p.ladderRungs.passage) paid.push('passage £2/person');
+      h += `<div class="small">Founder ladder at your first sailing (${p.founderSharesAtSailing} share${p.founderSharesAtSailing === 1 ? '' : 's'}): ${paid.length ? esc(paid.join(' · ')) : 'no rungs (sailed with 0 founder shares)'}.</div>`;
+    }
+  }
+  const holds = [];
+  for (const q of game.players) {
+    if (q.id === p.id || q.charter !== 'company') continue;
+    const n = (q.ventureShares || []).filter(s => s === p.id).length;
+    if (n) holds.push(`${n} share${n > 1 ? 's' : ''} in ${ptag(q)}'s company`);
+  }
+  if (holds.length || p.shareIncome) {
+    h += `<div class="kv"><span><b>Shares you hold:</b> ${holds.length ? esc(holds.join(' · ')) : 'none'}</span><span>Dividend income so far: £${p.shareIncome || 0}</span></div>`;
+  }
+  return h;
 }
 function playerHTML(game, p) {
   const seat = S.seats[p.id] || { type: p.isHuman ? 'human' : 'bot', bot: p.botName };
@@ -456,12 +516,13 @@ function playerHTML(game, p) {
     <div class="small">${esc(CHURCH_BLURBS[p.churchId])}</div>
     <div class="kv"><span><b>£${p.money}</b></span><span>Influence <b>${p.influence}</b></span>
       <span>Home: ${p.home}/${CFG.start.homeCapacity} people</span><span>Crossing capacity: ${E.crossingCapacity(game, p)}</span>
-      <span>${actionsSummary(p)}</span></div>
-    <div class="kv"><span>Charter: ${p.charter ? `<b>${p.charter}</b>${p.royalChurchCredit ? ' (free Church still available)' : ''}` : '<i>not signed yet</i>'}</span>
+      <span>${actionsSummary(p, game)}</span></div>
+    <div class="kv"><span>Charter: ${p.charter ? `<b>${p.charter}</b>${p.royalChurchCredit ? ' (free Church still available)' : ''}` : p.charterLocked ? '<b>locked: Company</b> (founder shares) — signs when your first ship sails' : '<i>not signed yet</i>'}</span>
       <span>Covenants: ${esc(covs)}</span></div>
+    ${shareHTML(game, p)}
     ${p.charter ? `<div class="small">${esc(CHARTER_BLURBS[p.charter])}</div>` : ''}
     <div><b>Market pool</b> (only ${esc(churchName(p.churchId))} may buy; bought cards leave an empty slot — the pool never refills):</div>
-    <div class="marketrow">${p.row.map(c => `<span class="mcard"><span class="cname">${esc(c.name)}</span> — £${c.cost}<br><span class="small">${esc(cardText(c))}</span></span>`).join('')}${'<span class="mcard empty">empty slot</span>'.repeat(emptySlots)}${p.row.length + emptySlots === 0 ? '<span class="small">pool exhausted</span>' : ''}</div>
+    <div class="marketrow">${p.row.map(c => `<span class="mcard"><span class="cname">${esc(c.name)}</span> — £${c.cost}${CORE_CARD_IDS.includes(c.id) ? ' <span class="small">(core)</span>' : ''}<br><span class="small">${esc(cardText(c))}</span></span>`).join('')}${'<span class="mcard empty">empty slot</span>'.repeat(emptySlots)}${p.row.length + emptySlots === 0 ? '<span class="small">pool exhausted</span>' : ''}</div>
     <div style="margin-top:6px;"><b>Tableau</b> (${p.tableau.length}/${CFG.start.tableauSlots}):</div>
     <div class="cardlist">${p.tableau.length ? p.tableau.map(c => `<span class="mcard"><span class="cname">${esc(c.name)}</span><br><span class="small">${esc(cardText(c))}</span></span>`).join('') : '<span class="small">no cards yet</span>'}</div>
   </div>`;
@@ -666,8 +727,8 @@ function decisionHTML() {
   const head = `<h2 style="margin-top:0;"><span class="dot" style="background:${SEAT_COLORS[p.id]}"></span>${esc(ptag(p))} — `;
   if (S.gateFor === req.playerId) {
     return `<div class="panel decision">${head}pass the device</h2>
-      <p>Planning is simultaneous and secret. Everyone else, look away.</p>
-      <p><button class="primary" onclick="openGate()">I am ${esc(ptag(p))} — begin planning</button></p></div>`;
+      <p>Turns are taken one player at a time, in the open — it is now ${esc(ptag(p))}'s turn. Hand the device over.</p>
+      <p><button class="primary" onclick="openGate()">I am ${esc(ptag(p))} — take my turn</button></p></div>`;
   }
   switch (req.kind) {
     case 'plan': return planHTML(req);
@@ -739,7 +800,7 @@ function endHTML() {
     html += `<tr${x.total === top ? ' class="win"' : ''}><td><span class="dot" style="background:${SEAT_COLORS[x.player]}"></span>${esc(ptag(game.players[x.player]))}</td><td>${x.charter || '—'}</td><td>${x.trackInfluence}</td>` +
       Object.keys(bdNames).map(k => `<td>${b[k] || 0}</td>`).join('') + `<td>${b.total}</td><td><b>${x.total}</b></td></tr>`;
   }
-  html += `</table><p class="small">Game stats: ${r.stats.voyages} voyages · ${r.stats.boils} boil-overs · ${r.stats.covenantsSet} covenants set · ${r.stats.covenantsFallen} fallen · ${r.stats.starvations} starvation losses.</p>`;
+  html += `</table><p class="small">Game stats: ${r.stats.voyages} voyages · ${r.stats.boils} boil-overs · ${r.stats.covenantsSet} covenants set · ${r.stats.covenantsFallen} fallen · ${r.stats.starvations} starvation losses · ${r.stats.sharesBought || 0} shares bought (${r.stats.founderSharesBought || 0} founder) · £${r.stats.dividendWaived || 0} of dividends waived by share ownership.</p>`;
   html += `<p><button class="primary" onclick="renderSetup()">New game</button></p></div>`;
   if (S.autoplay) html += `<div id="autoplay-done" data-winner="${esc(winners.map(w => w.player).join(','))}"></div>`;
   return html;
@@ -754,19 +815,20 @@ function endHTML() {
 // last can be undone, which walks back one step); there is no reordering,
 // because the order you take them IS the order they resolve. The engine
 // receives the taken list as the player's plan and resolves it in exactly
-// that order (plans are still collected from every player before anyone
-// resolves, so simultaneity across players is preserved; Voyage
-// commitments sail in Phase 2). A projection — money, Home, market pool,
-// tableau, royal Church credit, AND the full board state (every
+// that order. Playtest-6 UNIFIED TURNS: the plan request arrives at the
+// human's own turn, so the projection starts from the LIVE board —
+// earlier players' turns this round are already executed in req.game —
+// and replays only this player's taken actions on top of it. A projection
+// — money, Home, market pool, tableau, royal Church credit, every
+// player's venture-share slots, AND the full board state (every
 // territory's residents / buildings / control / claim / buildingOwner,
-// deep-cloned) — is recomputed by replaying the taken actions from the
-// round-start state whenever the list changes, and each form is gated on
-// the projected state after the actions taken so far. Claims in the
-// projection are re-derived with the engine's claim rule after every
-// change (2+ of a player's people, or 1 + their building; a change of
-// holder razes the previous owner's buildings and resets Control and
-// pressure; a neutral claim persists while a neutral resident remains).
-// The engine remains the final arbiter.
+// deep-cloned) — is recomputed whenever the taken list changes, and each
+// form is gated on the projected state after the actions taken so far.
+// Claims in the projection are re-derived with the engine's claim rule
+// after every change (2+ of a player's people, or 1 + their building; a
+// change of holder razes the previous owner's buildings and resets
+// Control and pressure; a neutral claim persists while a neutral
+// resident remains). The engine remains the final arbiter.
 function startPlan(req) {
   const game = req.game, p = game.players[req.playerId];
   S.plan = { playerId: p.id, intents: [], form: null, formFrom: null, formTarget: null, formTerr: null, formBuilding: null, migFrom: null, migrateMoves: [] };
@@ -811,6 +873,8 @@ function recomputeProjection() {
   pl.projTableau = p.tableau.slice();
   pl.projRoyalCredit = p.royalChurchCredit;
   pl.projCapacityBonus = 0;
+  pl.projShares = {};
+  for (const q of game.players) pl.projShares[q.id] = (q.ventureShares || []).slice();
   pl.projTerr = {};
   for (const t of Object.values(game.territories)) pl.projTerr[t.id] = cloneTerr(t);
   pl.stepStates = [];
@@ -861,6 +925,19 @@ function projCrossingCapacity(p) {
   return CFG.passage.baseCrossingCapacity + p.capacityBonus + S.plan.projCapacityBonus +
     S.plan.projTableau.reduce((n, c) => n + (c.effect.kind === 'capacity' ? c.effect.amount : 0), 0);
 }
+// Passage priced on the PROJECTED state: the engine's passageTotal reads
+// the player's live tableau (Tidewater Factor) and venture shares (the
+// founder ladder's £2 rate at 3 shares), so swap the projected values in
+// for the duration of the call and restore them after.
+function projPassageTotal(p, n) {
+  const pl = S.plan;
+  const saveTableau = p.tableau, saveShares = p.ventureShares;
+  p.tableau = pl.projTableau;
+  if (pl.projShares[p.id]) p.ventureShares = pl.projShares[p.id];
+  try { return E.costs.passageTotal(CFG, p, n); }
+  finally { p.tableau = saveTableau; p.ventureShares = saveShares; }
+}
+function projFounderCount(p) { return (S.plan.projShares[p.id] || []).filter(s => s === 'self').length; }
 function fundraiseYield(p) {
   let y = Math.round(CFG.actions.fundraiseBase * CFG.actions.fundraiseEraFactors[E.eraOf(S.game.round)]);
   if (hasFlag(p, 'fundraiseLess')) y -= CFG.actions.separatistFundraisePenalty;
@@ -905,6 +982,26 @@ function applyToProjection(intent, p) {
     case 'fundraise': pl.projMoney += fundraiseYield(p); break;
     case 'invest': {
       if (intent.mode === 'capacity') { pl.projMoney -= CFG.passage.capacityUpgradeCost; pl.projCapacityBonus += CFG.passage.capacityUpgradeSize; break; }
+      if (intent.mode === 'founderShare') {
+        const slots = pl.projShares[p.id];
+        const slot = slots.indexOf(null);
+        if (slot >= 0) { slots[slot] = 'self'; pl.projMoney -= SHARE_PRICE; }
+        break;
+      }
+      if (intent.mode === 'shareBuy') {
+        const slots = pl.projShares[intent.target];
+        if (slots) {
+          const slot = slots.indexOf(null);
+          if (slot >= 0) { slots[slot] = intent.target === p.id ? 'self' : p.id; pl.projMoney -= SHARE_PRICE; }
+        }
+        break;
+      }
+      if (intent.mode === 'shareBuyback') {
+        const slots = pl.projShares[p.id];
+        const slot = slots.findIndex(s => typeof s === 'number');
+        if (slot >= 0) { slots[slot] = 'self'; pl.projMoney -= SHARE_PRICE; }
+        break;
+      }
       const card = pl.projRow[intent.rowIndex];
       if (!card) break;
       pl.projMoney -= projInvestCost(p, card);
@@ -915,7 +1012,7 @@ function applyToProjection(intent, p) {
     }
     case 'voyage': {
       pl.projHome -= intent.people;
-      pl.projMoney -= E.costs.passageTotal(CFG, p, intent.people);
+      pl.projMoney -= projPassageTotal(p, intent.people);
       break;
     }
     case 'build': {
@@ -935,6 +1032,7 @@ function applyToProjection(intent, p) {
       if (intent.target !== intent.from && !D.TERRITORIES[intent.from].adj.includes(intent.target)) break;
       let strength = projStaffed(from, 'university') ? 2 : 1;
       if (hasFlag(p, 'missionPlus')) strength += 1;
+      for (const c of pl.projTableau) if (c.effect.kind === 'missionStrength') strength += c.effect.amount || 0;
       const targets = tt.residents.filter(r => projMissionEligible(r, p))
         .sort((a, b) => (b.native ? 1 : 0) - (a.native ? 1 : 0));
       const n = Math.min(strength, targets.length);
@@ -986,7 +1084,12 @@ function describeIntent(it) {
   switch (it.action) {
     case 'recruit': return `Recruit ${it.count} people`;
     case 'fundraise': return 'Fundraise';
-    case 'invest': return it.mode === 'capacity' ? 'Invest: +2 crossing capacity' : `Invest: buy a tableau card`;
+    case 'invest':
+      if (it.mode === 'capacity') return 'Invest: +2 crossing capacity';
+      if (it.mode === 'founderShare') return 'Invest: buy a founder share in your own future company';
+      if (it.mode === 'shareBuyback') return 'Invest: buy back a share of your own company';
+      if (it.mode === 'shareBuy') return it.target === S.plan.playerId ? 'Invest: buy an unissued share of your own company (waives that dividend slice)' : `Invest: buy a share in ${ptag(S.game.players[it.target])}'s company`;
+      return 'Invest: buy a tableau card';
     case 'build': return `Build ${it.building} at ${T(it.territory)}`;
     case 'mission': return `Mission from ${T(it.from)} → convert at ${T(it.target)}`;
     case 'govern': return `Govern: raise Control at ${T(it.territory)}`;
@@ -999,14 +1102,19 @@ function setForm(f) { S.plan.form = f; renderAll(); }
 function planHTML(req) {
   if (!S.plan || S.plan.playerId !== req.playerId) startPlan(req);
   const game = req.game, p = game.players[req.playerId], pl = S.plan;
-  const allot = allotmentOf(p);
+  const allot = allotmentOf(p, game);
   const euUsed = continentUsed('europe'), amUsed = continentUsed('america');
   const allTaken = euUsed >= allot.europe && amUsed >= allot.america;
+  const era3 = E.eraOf(game.round) === 3;
   let html = `<div class="panel decision"><h2 style="margin-top:0;"><span class="dot" style="background:${SEAT_COLORS[p.id]}"></span>${esc(ptag(p))} — take your actions</h2>`;
-  html += `<p class="small">Phase 1 is simultaneous between players: everyone starts from the same board. ` +
+  html += `<p class="small">Phase 1 runs in turns, in seat order from the First Player (${esc(ptag(game.players[game.firstPlayerIdx]))} this round): ` +
+    `earlier players' actions this round are already on the board. ` +
+    (era3
+      ? `<b>Europe is closed in the Awakening</b> — no Europe actions for anyone; the last ships have sailed. `
+      : '') +
     (allot.america
-      ? `You have <b>1 Europe action</b> and <b>2 America actions</b> this round (you have landed). `
-      : `You have <b>2 Europe actions</b> this round — America actions unlock the round after you land. `) +
+      ? `You have <b>${allot.europe} Europe action${allot.europe === 1 ? '' : 's'}</b> and <b>2 America actions</b> this round (you have landed). `
+      : `You have <b>${allot.europe} Europe action${allot.europe === 1 ? '' : 's'}</b> this round — America actions unlock the round after you land. `) +
     `Each action at most once per round. <b>Take your actions one at a time — each takes effect immediately</b>, ` +
     `in the order you take it: Fundraise first and the money is in your purse for your next action; ` +
     `Migrate then Build claims and builds in a territory reached this same round. ` +
@@ -1022,7 +1130,7 @@ function planHTML(req) {
     h += acts.map(a => `<button ${used >= slots || useCount(a) >= 1 ? 'disabled' : ''} onclick="setForm('${a}')">${ACTION_LABELS[a]}${useCount(a) >= 1 ? ' ✓' : ''}</button>`).join('');
     return h + `</div></div>`;
   };
-  html += group('🌍 Europe actions', E.EUROPE_ACTIONS, euUsed, allot.europe);
+  html += group(era3 ? '🌍 Europe actions — CLOSED in the Awakening (no Europe actions for anyone)' : '🌍 Europe actions', E.EUROPE_ACTIONS, euUsed, allot.europe);
   if (allot.america) {
     html += group('🗽 America actions', E.AMERICA_ACTIONS, amUsed, allot.america);
   } else {
@@ -1057,14 +1165,43 @@ function formHTML(form, game, p) {
       return `<div class="subform"><div class="row">Fundraise yields <b>£${fundraiseYield(p)}</b> right now (era-decayed; once per round).
         <button onclick="addIntent({action:'fundraise'})">Add Fundraise</button></div></div>`;
     case 'invest': {
-      let h = `<div class="subform"><div><b>Your market pool</b> — ${CFG.start.marketPoolSize} distinct cards dealt face-up at setup; buying leaves an empty slot and the pool never refills:</div>`;
+      let h = `<div class="subform"><div><b>Your market pool</b> — ${CFG.start.marketPoolSize} distinct cards dealt face-up at setup (the Granary, Tidewater Factor and Storehouse <b>core</b> cards are always among them); buying leaves an empty slot and the pool never refills:</div>`;
       pl.projRow.forEach((c, i) => {
         const cost = projInvestCost(p, c);
         h += `<div class="row"><button ${pl.projMoney >= cost && pl.projTableau.length < CFG.start.tableauSlots ? '' : 'disabled'} onclick="addIntent({action:'invest', rowIndex:${i}})">Buy: ${esc(c.name)} — £${cost}</button> <span class="small">${esc(cardText(c))}</span></div>`;
       });
-      if (!pl.projRow.length) h += `<div class="small">Your pool is exhausted — only the capacity option remains.</div>`;
-      h += `<div class="row"><button ${pl.projMoney >= CFG.passage.capacityUpgradeCost ? '' : 'disabled'} onclick="addIntent({action:'invest', mode:'capacity'})">Expand crossing capacity +${CFG.passage.capacityUpgradeSize} — £${CFG.passage.capacityUpgradeCost}</button></div></div>`;
-      return h;
+      if (!pl.projRow.length) h += `<div class="small">Your card pool is exhausted — the other Invest options remain.</div>`;
+      h += `<div class="row"><button ${pl.projMoney >= CFG.passage.capacityUpgradeCost ? '' : 'disabled'} onclick="addIntent({action:'invest', mode:'capacity'})">Expand crossing capacity +${CFG.passage.capacityUpgradeSize} — £${CFG.passage.capacityUpgradeCost}</button></div>`;
+      // --- unified shares (Playtest-6) ---
+      if (!p.hasLanded && !p.firstVoyageDone) {
+        const fc = projFounderCount(p);
+        const slotsFree = pl.projShares[p.id].includes(null);
+        const alreadyThisRound = pl.intents.some(i => i.action === 'invest' && i.mode === 'founderShare');
+        const rungs = ['+£6 landing purse', 'a free Farm where you land', 'passage at £2/person on that expedition'];
+        h += `<div style="margin-top:8px;"><b>Founder shares</b> — buy a share in your OWN future company (£${SHARE_PRICE}, at most 1 per round). ` +
+          `You hold <b>${fc} of 3</b>. At your first sailing they pay the ladder: ${rungs.map((r, i) => i < fc ? `<b>${r}</b>` : r).join(' · ')}. After landing, each founder share waives 1/3 of your Company dividend.` +
+          (fc === 0 ? ` <b class="pressure">Buying your first founder share LOCKS your charter to Company</b> — you will not get to choose Royal or Compact when you sail.` : '') + `</div>`;
+        h += `<div class="row"><button ${slotsFree && !alreadyThisRound && pl.projMoney >= SHARE_PRICE ? '' : 'disabled'} onclick="addIntent({action:'invest', mode:'founderShare'})">Buy a founder share — £${SHARE_PRICE}</button>` +
+          (alreadyThisRound ? ` <span class="small">At most one founder share per round.</span>` : '') + `</div>`;
+      }
+      const market = game.players.filter(q => q.charter === 'company');
+      if (market.length) {
+        h += `<div style="margin-top:8px;"><b>Company shares on the market</b> — once a Company has sailed, its unheld shares are buyable (£${SHARE_PRICE}). A share you hold in another's company pays you 1/3 of their dividend each Winter; a share of your own company waives that 1/3 instead.</div>`;
+        for (const q of market) {
+          const unissued = pl.projShares[q.id].filter(s => s === null).length;
+          if (!unissued) continue;
+          const selfBuy = q.id === p.id;
+          h += `<div class="row"><button ${pl.projMoney >= SHARE_PRICE ? '' : 'disabled'} onclick="addIntent({action:'invest', mode:'shareBuy', target:${q.id}})">Buy a share in ${selfBuy ? 'your own company (waives that dividend slice)' : esc(ptag(q)) + "'s company"} — £${SHARE_PRICE}</button> <span class="small">${unissued} unissued</span></div>`;
+        }
+        if (p.charter === 'company') {
+          const extSlot = pl.projShares[p.id].findIndex(s => typeof s === 'number');
+          if (extSlot >= 0) {
+            const holder = game.players[pl.projShares[p.id][extSlot]];
+            h += `<div class="row"><button ${pl.projMoney >= SHARE_PRICE ? '' : 'disabled'} onclick="addIntent({action:'invest', mode:'shareBuyback'})">Buy back your share held by ${esc(ptag(holder))} — £${SHARE_PRICE} (paid to them; the slice is waived again)</button></div>`;
+          }
+        }
+      }
+      return h + `</div>`;
     }
     case 'build': {
       const claims = myProjClaims(p);
@@ -1094,7 +1231,8 @@ function formHTML(form, game, p) {
       if (!senders.length) return `<div class="subform">Mission: you need a claimed territory with a staffed Church or University${era3 ? ' (in the Awakening, any claimed territory may send)' : ''}.</div>`;
       const from = pl.formFrom && senders.some(t => t.id === pl.formFrom) ? pl.formFrom : senders[0].id;
       const fromT = pl.projTerr[from];
-      const strength = (projStaffed(fromT, 'university') ? 2 : 1) + (hasFlag(p, 'missionPlus') ? 1 : 0);
+      const strength = (projStaffed(fromT, 'university') ? 2 : 1) + (hasFlag(p, 'missionPlus') ? 1 : 0) +
+        pl.projTableau.reduce((n, c) => n + (c.effect.kind === 'missionStrength' ? (c.effect.amount || 0) : 0), 0);
       const targetIds = [from, ...D.TERRITORIES[from].adj];
       const target = pl.formTarget && targetIds.includes(pl.formTarget) ? pl.formTarget : from;
       const eligible = tid => pl.projTerr[tid].residents.filter(r => projMissionEligible(r, p)).length;
@@ -1166,7 +1304,9 @@ function formHTML(form, game, p) {
       }
       if (!opts.length) return `<div class="subform">Voyage: no legal landing place.</div>`;
       const target = pl.formTarget && opts.some(o => o.tid === pl.formTarget) ? pl.formTarget : opts[0].tid;
-      const est = p.charter ? `Passage is £${E.costs.passagePerPerson(CFG, p)}/person at your charter${hasFlag(p, 'freePassage') ? ' (Separatists: 1 person crosses free)' : ''}.` :
+      const est = projFounderCount(p) >= 3 && !p.firstVoyageDone ? 'You hold 3 founder shares — this first expedition sails at the ladder rate of £2/person.' :
+        p.charter ? `Passage is £${E.costs.passagePerPerson(CFG, p)}/person at your charter${hasFlag(p, 'freePassage') ? ' (Separatists: 1 person crosses free)' : ''}.` :
+        p.charterLocked ? 'Your charter is locked to Company (founder shares) — it signs itself when the ship sails; passage is the standard rate.' :
         'You have not signed a charter yet — you will choose one when the ship sails; passage is the standard rate under every charter in this edition.';
       return `<div class="subform"><div class="row">Destination: <select id="f_vtarget" onchange="S.plan.formTarget=this.value; updateVoyageBill()">${opts.map(o => `<option value="${o.tid}" ${o.tid === target ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select>
         People: <input type="number" id="f_vpeople" min="1" max="${inputMax}" value="${defPeople}" oninput="updateVoyageBill()">
@@ -1206,7 +1346,9 @@ function voyageBillHTML(p, target, n) {
       let billable = t.residents.length;
       mouths += billable;
       if (!starving && projStaffed(t, 'farm') && E.farmFeedsTerritory(game, t)) {
-        const free = Math.min(E.farmFeedLimit(game), billable);
+        const limit = (CFG.production.farmFeedLimit ?? Infinity) +
+          pl.projTableau.reduce((n, c) => n + (c.effect.kind === 'feedBonus' ? (c.effect.amount || 0) : 0), 0);
+        const free = Math.min(limit, billable);
         fedFree += free; billable -= free;
       }
       if (hasFlag(p, 'feedingDiscount') && billable > 0) billable = Math.max(0, billable - Math.floor(billable / 3));
@@ -1221,14 +1363,16 @@ function voyageBillHTML(p, target, n) {
       }
     }
   }
-  const passage = E.costs.passageTotal(CFG, p, n);
-  const moneyAfter = pl.projMoney - passage;
+  const passage = projPassageTotal(p, n);
+  const founderN = !p.firstVoyageDone ? projFounderCount(p) : 0;
+  const moneyAfter = pl.projMoney - passage + (founderN >= 1 ? 6 : 0); // ladder rung 1 lands with the ship
   const min = firstVoyageMin(game);
   let h = `❄ <b>Projected Winter feeding bill: £${bill}</b> — ${mouths} mouths in America after this landing` +
     (minorities ? ` (including ${minorities} minority settler${minorities > 1 ? 's' : ''} coming ashore with the crossing)` : '') +
     (fedFree ? `, ${fedFree} fed free by staffed Farms (up to ${CFG.production.farmFeedLimit} per farm territory; cash-crop farms feed none)` : '') +
     ` at £${rate}/person${starving ? ' — <b>Starving winter</b>: your first Winter in America, and staffed Farms do <b>not</b> feed free in it' : ''}.` +
     ` Passage is £${passage}; you would hold about £${moneyAfter} after passage (before Harvest income).`;
+  if (founderN >= 1) h += ` <b>Founder ladder (${founderN} share${founderN > 1 ? 's' : ''}):</b> +£6 purse on landing${founderN >= 2 ? ', a free Farm here' : ''}${founderN >= 3 ? ', and passage at £2/person (already in the price above)' : ''}.`;
   if (lt) h += lt.claim === p.id ? ` You will <b>claim ${esc(D.TERRITORIES[target].name)}</b> on landing.` : ` ${n} people is only <b>presence</b> at ${esc(D.TERRITORIES[target].name)} — a claim needs 2+ of your people there, or 1 plus your building.`;
   if (lt && roomBefore <= 0) h += ` <b class="pressure">${esc(D.TERRITORIES[target].name)} is full (${CFG.rules.territoryCap} residents) — the ship cannot land there; it will divert to another Landing in the region or stay home.</b>`;
   else if (lt && n > roomBefore) h += ` <b class="pressure">Only ${roomBefore} of these ${n} people can land at ${esc(D.TERRITORIES[target].name)} (territory cap ${CFG.rules.territoryCap}); the rest stay home and pay no passage.</b>`;
