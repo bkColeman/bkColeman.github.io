@@ -38,7 +38,7 @@ const POLICY_NAMES = { establishment: 'Establishment', community: 'Congregationa
 const BOT_NAMES = Object.keys(BOTS.PERSONALITIES).concat(['random']);
 // What each phase is, what you decide, and why it matters.
 const PHASE_GUIDES = {
-  plan: '<b>Phase 1 — Actions.</b> Everyone plans secretly and simultaneously. Before you land in America you have <b>2 Europe actions</b>; from the round after landing, <b>1 Europe + 2 America actions</b> every round. Each action at most once per round. Europe actions never contend — order cannot matter there. America actions resolve in player order, and <i>your</i> actions resolve in the order you list them — so Migrate then Build claims and builds in a territory you reach this same round. There is no founding action: 2+ of your people in a territory <b>claim</b> it (or 1 person + one of your buildings).',
+  plan: '<b>Phase 1 — Actions.</b> Everyone plans secretly and simultaneously. Before you land in America you have <b>2 Europe actions</b>; from the round after landing, <b>1 Europe + 2 America actions</b> every round. Each action at most once per round. <i>Your</i> actions resolve one at a time <b>in the order you take them, each taking effect immediately</b> — Fundraise and the money can pay for your next action this same round; Migrate then Build claims and builds in a territory you reach this same round. Between players, Europe actions never contend; America actions resolve in player order. There is no founding action: 2+ of your people in a territory <b>claim</b> it (or 1 person + one of your buildings).',
   charter: '<b>Phase 2 — Voyages.</b> Committed ships sail in player order and land the same round. The only decision here is signing your first charter.',
   boil: '<b>Phase 4 — Winter.</b> Obligations and feeding are automatic; then dissent pressure boils over and you choose the response. After Winter, read the Winter report below the board: who ate, who starved, who converted, and whose covenant fell.',
   draft: '<b>Phase 4 — Winter.</b> This Winter\'s exiles are drafted in turn, to be housed in a territory you claim. Sheltering your own faith (kin) grows your denomination; sheltering dissenters pays a Toleration holder at Harvest and game end.',
@@ -188,7 +188,8 @@ function renderSetup() {
     <p>Each round: <b>Phase 1 — Actions</b> (everyone plans simultaneously. Before landing: <b>2 Europe actions</b>
     — Recruit, Fundraise, Invest, Voyage. From the round after you land: <b>1 Europe + 2 America actions</b>
     — Build, Mission, Govern, Migrate. Each action at most once per round; no doubling). Your actions
-    resolve <b>in the order you choose them</b>, so Migrate then Build claims and builds in a territory reached the same round.
+    resolve <b>in the order you choose them, each taking effect at once</b> — Fundraise first and the money can pay for
+    your next action — so Migrate then Build claims and builds in a territory reached the same round.
     There is no founding action: a territory is <b>claimed</b> by 2+ of your people there, or by 1 of your people
     plus one of your buildings there; a lone person is presence only. Your <b>first expedition</b> must land at
     least ${CFG.passage.firstVoyageMinPeople} people (${CFG.twoPlayer.passage.firstVoyageMinPeople} in a 2-player game) or the ship stays home. <b>Phase 2 — Voyages</b> (committed ships sail in player order and
@@ -267,7 +268,7 @@ function beginGame(seats, seed, autoplay) {
 function referenceHTML() {
   const I = CFG.influence, G = CFG.endgame, B = CFG.buildings, A = CFG.actions, P = CFG.passage;
   const rows = [
-    ['Your actions', `Before landing: <b>2 Europe actions</b> per round. From the round after landing: <b>1 Europe + 2 America actions</b>. Each action at most once per round. Europe: Recruit, Fundraise, Invest, Voyage. America: Build, Mission, Govern, Migrate. Europe actions resolve (in player order) before America actions; your own actions resolve in the order you list them.`],
+    ['Your actions', `Before landing: <b>2 Europe actions</b> per round. From the round after landing: <b>1 Europe + 2 America actions</b>. Each action at most once per round. Europe: Recruit, Fundraise, Invest, Voyage. America: Build, Mission, Govern, Migrate. Your own actions resolve one at a time in the order you take them, each taking effect immediately (money raised can be spent on a later action the same round; money cannot be spent before it is raised). Between players, plans are simultaneous: Europe actions never contend, America actions resolve in player order, and a committed Voyage sails in Phase 2.`],
     ['Claiming territory', `A territory is <b>claimed</b> by the player with 2+ of their people there, OR 1 of their people + one of <i>their</i> buildings there. A lone person is <b>presence</b> only — no building, governing, or covenant plurality, and rivals may still enter. The claim lapses the moment neither condition holds. If a different player takes a territory, the previous owner's buildings there are <b>razed</b>; on a lapse to unclaimed, buildings persist inert and their owner may reclaim with 1 person. Claiming scores +${I.claim} Influence (once per territory per player). <b>Territory cap:</b> no territory may hold more than ${CFG.rules.territoryCap} residents in total (everyone counts — your people, minorities, dissenters, sheltered exiles, the seeded native). Ships, migrations, and the Exodus draft cannot add people to a full territory; a Voyage aimed at a full territory diverts to another Landing in its region or stays home, and the packet boat reroutes to a claimed territory with room, or waits at Home.`],
     ['Influence (on the track)', `Claim a territory +${I.claim} · first claim in a region +${I.firstClaimInRegion} more (banked at Winter if still claimed there) · Church +${I.church} · University +${I.university} · Largest Church in a region at an era break / game end +${I.majorityFirst}. Reaching ${I.trackTrigger} triggers one final round. (A Toleration holder's religion earns no Influence in that region.)`],
     ['Endgame points', `Largest denomination overall +${G.largestDenominationFirst} / +${G.largestDenominationSecond} · each covenant held +${G.covenantHeldEach} (Toleration +${G.tolerationCovenantExtra} more) · each sheltered dissenter +${G.shelteredDissenterEach} (max ${G.shelteredDissenterCap}) · Community: +${G.communityPerChurch} per Church you hold in the region (max ${G.communityCap}) · Toleration: +${G.tolerationPerShelteredInRegion} per dissenter sheltered in the region (max ${G.tolerationCap}) · Control held: each territory at Control 2 +${G.control2Each}, at Control 3 +${G.control3Each} · each University +${G.universityEach} (Anglicans +${G.anglicanUniversityExtra} more) · Swedish: +${G.swedishPerClaimedAbove3} per claimed territory above 3 (max ${G.swedishCap}) · leftover money converts at £${G.moneyPerInfluence} = 1 Influence (max +${G.moneyConversionCap}).`],
@@ -745,18 +746,27 @@ function endHTML() {
 }
 
 // ------------------------------------------------------------------ planning
-// The human composes a plan of intents; the engine resolves them IN ORDER
-// during Phase 1 (Voyage commitments sail in Phase 2). A projection —
-// money, Home, market pool, tableau, royal Church credit, AND the full
-// board state (every territory's residents / buildings / control / claim /
-// buildingOwner, deep-cloned) — is recomputed by replaying the plan from
-// the round-start state whenever the plan changes. Claims in the
+// SEQUENTIAL ACTION-TAKING (Ben ruling, 2026-12-24): the human takes their
+// Phase-1 actions one at a time, in the order they choose them, and each
+// action TAKES EFFECT IMMEDIATELY — the purse, Home, and board update
+// before the next action is chosen, so Fundraise proceeds can pay for the
+// next action in the same round. Taken actions are locked in (only the
+// last can be undone, which walks back one step); there is no reordering,
+// because the order you take them IS the order they resolve. The engine
+// receives the taken list as the player's plan and resolves it in exactly
+// that order (plans are still collected from every player before anyone
+// resolves, so simultaneity across players is preserved; Voyage
+// commitments sail in Phase 2). A projection — money, Home, market pool,
+// tableau, royal Church credit, AND the full board state (every
+// territory's residents / buildings / control / claim / buildingOwner,
+// deep-cloned) — is recomputed by replaying the taken actions from the
+// round-start state whenever the list changes, and each form is gated on
+// the projected state after the actions taken so far. Claims in the
 // projection are re-derived with the engine's claim rule after every
 // change (2+ of a player's people, or 1 + their building; a change of
 // holder razes the previous owner's buildings and resets Control and
 // pressure; a neutral claim persists while a neutral resident remains).
-// The forms only offer what the player can actually do in sequence; the
-// engine remains the final arbiter.
+// The engine remains the final arbiter.
 function startPlan(req) {
   const game = req.game, p = game.players[req.playerId];
   S.plan = { playerId: p.id, intents: [], form: null, formFrom: null, formTarget: null, formTerr: null, formBuilding: null, migFrom: null, migrateMoves: [] };
@@ -803,7 +813,11 @@ function recomputeProjection() {
   pl.projCapacityBonus = 0;
   pl.projTerr = {};
   for (const t of Object.values(game.territories)) pl.projTerr[t.id] = cloneTerr(t);
-  for (const intent of pl.intents) applyToProjection(intent, p);
+  pl.stepStates = [];
+  for (const intent of pl.intents) {
+    applyToProjection(intent, p);
+    pl.stepStates.push({ money: pl.projMoney, home: pl.projHome });
+  }
 }
 function useCount(action) { return S.plan.intents.filter(i => i.action === action).length; }
 function continentUsed(cont) {
@@ -962,18 +976,6 @@ function addIntent(intent) {
   recomputeProjection();
   renderAll();
 }
-function removeIntent(i) {
-  S.plan.intents.splice(i, 1);
-  recomputeProjection();
-  renderAll();
-}
-function moveIntent(i, d) {
-  const pl = S.plan, j = i + d;
-  if (j < 0 || j >= pl.intents.length) return;
-  const t = pl.intents[i]; pl.intents[i] = pl.intents[j]; pl.intents[j] = t;
-  recomputeProjection();
-  renderAll();
-}
 function undoLast() {
   S.plan.intents.pop();
   recomputeProjection();
@@ -999,19 +1001,22 @@ function planHTML(req) {
   const game = req.game, p = game.players[req.playerId], pl = S.plan;
   const allot = allotmentOf(p);
   const euUsed = continentUsed('europe'), amUsed = continentUsed('america');
-  let html = `<div class="panel decision"><h2 style="margin-top:0;"><span class="dot" style="background:${SEAT_COLORS[p.id]}"></span>${esc(ptag(p))} — plan your actions</h2>`;
-  html += `<p class="small">Phase 1 is simultaneous: everyone plans from the same board. ` +
+  const allTaken = euUsed >= allot.europe && amUsed >= allot.america;
+  let html = `<div class="panel decision"><h2 style="margin-top:0;"><span class="dot" style="background:${SEAT_COLORS[p.id]}"></span>${esc(ptag(p))} — take your actions</h2>`;
+  html += `<p class="small">Phase 1 is simultaneous between players: everyone starts from the same board. ` +
     (allot.america
       ? `You have <b>1 Europe action</b> and <b>2 America actions</b> this round (you have landed). `
       : `You have <b>2 Europe actions</b> this round — America actions unlock the round after you land. `) +
-    `Each action at most once per round. <b>Your actions resolve in the order listed</b> — reorder with ↑/↓, remove with ✕ — ` +
-    `so Migrate then Build claims and builds in a territory reached this same round. ` +
-    `Projected after this plan: <b>£${pl.projMoney}</b>, <b>${pl.projHome}</b> people at Home.</p>`;
-  html += `<div class="planlist"><b>Your plan</b> <span class="small">(Europe ${euUsed}/${allot.europe} · America ${amUsed}/${allot.america}):</span>`;
-  if (!pl.intents.length) html += ` <span class="small">nothing yet</span>`;
-  html += `<ol style="margin:4px 0;">${pl.intents.map((it, i) => `<li>${esc(describeIntent(it))} <span class="planbtns"><button onclick="moveIntent(${i},-1)" ${i === 0 ? 'disabled' : ''} title="Move earlier">↑</button><button onclick="moveIntent(${i},1)" ${i === pl.intents.length - 1 ? 'disabled' : ''} title="Move later">↓</button><button onclick="removeIntent(${i})" title="Remove">✕</button></span></li>`).join('')}</ol>`;
+    `Each action at most once per round. <b>Take your actions one at a time — each takes effect immediately</b>, ` +
+    `in the order you take it: Fundraise first and the money is in your purse for your next action; ` +
+    `Migrate then Build claims and builds in a territory reached this same round. ` +
+    `In hand now: <b>£${pl.projMoney}</b>, <b>${pl.projHome}</b> people at Home.</p>`;
+  html += `<div class="planlist"><b>Actions taken</b> <span class="small">(Europe ${euUsed}/${allot.europe} · America ${amUsed}/${allot.america}):</span>`;
+  if (!pl.intents.length) html += ` <span class="small">none yet — choose an action below</span>`;
+  html += `<ol style="margin:4px 0;">${pl.intents.map((it, i) => `<li>${esc(describeIntent(it))} <span class="small">→ £${pl.stepStates[i].money} · ${pl.stepStates[i].home} at Home</span></li>`).join('')}</ol>`;
   if (pl.intents.length) html += `<button onclick="undoLast()">Undo last action</button> `;
-  html += `<button class="primary" onclick="submitPlan()">Done planning — submit</button></div>`;
+  if (allTaken) html += `<span class="small">All actions taken. </span>`;
+  html += `<button class="primary" onclick="submitPlan()">Done — submit</button></div>`;
   const group = (title, acts, used, slots) => {
     let h = `<div class="actiongroup"><div class="actiongroup-title">${title} <span class="small">(${used}/${slots} used)</span></div><div class="actiongrid">`;
     h += acts.map(a => `<button ${used >= slots || useCount(a) >= 1 ? 'disabled' : ''} onclick="setForm('${a}')">${ACTION_LABELS[a]}${useCount(a) >= 1 ? ' ✓' : ''}</button>`).join('');
