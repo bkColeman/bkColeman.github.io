@@ -1143,6 +1143,18 @@ function formHTML(form, game, p) {
       if (useCount('voyage') >= 1) return `<div class="subform">Voyage: already in this plan (once per round).</div>`;
       const maxPeople = Math.min(pl.projHome, projCrossingCapacity(p));
       if (maxPeople < 1) return `<div class="subform">Voyage: nobody at Home to send.</div>`;
+      const minFirst = firstVoyageMin(game);
+      // A first expedition below the minimum can NEVER sail — the engine
+      // keeps the ship home (Ben playtest, 2026-12-24: the form defaulted
+      // to 4 in a 2-player game whose minimum is 5, and the ship silently
+      // never sailed). Never default to an unsailable size: when fewer
+      // than the minimum could sail right now, propose the minimum
+      // itself. Capacity and Home are re-checked when the ship sails in
+      // Phase 2, so a Recruit / capacity Invest taken after this Voyage
+      // in the same round can still make it legal; the bill panel spells
+      // out what is missing.
+      const defPeople = (!p.firstVoyageDone && maxPeople < minFirst) ? minFirst : maxPeople;
+      const inputMax = Math.max(maxPeople, defPeople);
       const opts = [];
       for (const t of myProjClaims(p)) opts.push({ tid: t.id, label: `Sail to your claimed territory ${T(t.id)}` });
       for (const rid of game.regionsInPlay) {
@@ -1157,10 +1169,10 @@ function formHTML(form, game, p) {
       const est = p.charter ? `Passage is £${E.costs.passagePerPerson(CFG, p)}/person at your charter${hasFlag(p, 'freePassage') ? ' (Separatists: 1 person crosses free)' : ''}.` :
         'You have not signed a charter yet — you will choose one when the ship sails; passage is the standard rate under every charter in this edition.';
       return `<div class="subform"><div class="row">Destination: <select id="f_vtarget" onchange="S.plan.formTarget=this.value; updateVoyageBill()">${opts.map(o => `<option value="${o.tid}" ${o.tid === target ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select>
-        People: <input type="number" id="f_vpeople" min="1" max="${maxPeople}" value="${maxPeople}" oninput="updateVoyageBill()">
+        People: <input type="number" id="f_vpeople" min="1" max="${inputMax}" value="${defPeople}" oninput="updateVoyageBill()">
         <button onclick="setVoyage()">Add Voyage</button></div>
         <div class="small">The ship sails in Phase 2 (player order) and lands the same round. ${esc(est)}</div>
-        <div class="voyagebill" id="voyagebill">${voyageBillHTML(p, target, maxPeople)}</div></div>`;
+        <div class="voyagebill" id="voyagebill">${voyageBillHTML(p, target, defPeople)}</div></div>`;
     }
     default: return '';
   }
@@ -1221,6 +1233,10 @@ function voyageBillHTML(p, target, n) {
   if (lt && roomBefore <= 0) h += ` <b class="pressure">${esc(D.TERRITORIES[target].name)} is full (${CFG.rules.territoryCap} residents) — the ship cannot land there; it will divert to another Landing in the region or stay home.</b>`;
   else if (lt && n > roomBefore) h += ` <b class="pressure">Only ${roomBefore} of these ${n} people can land at ${esc(D.TERRITORIES[target].name)} (territory cap ${CFG.rules.territoryCap}); the rest stay home and pay no passage.</b>`;
   if (!p.firstVoyageDone && n < min) h += ` <b class="pressure">First-expedition minimum is ${min} people in this game — with fewer, the ship stays home and nothing sails.</b>`;
+  if (!p.firstVoyageDone && n >= min) {
+    const canSail = Math.min(pl.projHome, projCrossingCapacity(p));
+    if (n > canSail) h += ` <b class="pressure">Only ${canSail} of these ${n} can sail right now (crossing capacity ${projCrossingCapacity(p)} · ${pl.projHome} people at Home) — Recruit or Expand crossing capacity with your remaining action(s) this round, or this ship stays home too.</b>`;
+  }
   if (bill > moneyAfter) h += ` <b class="pressure">The feeding bill is more than the £${moneyAfter} you would hold — unpaid food costs people, minorities first.</b>`;
   return h;
 }
