@@ -4,8 +4,9 @@ window.CCCModules['data'] = (function () {
   const exports = module.exports;
   function require(name) { return window.CCCModules[String(name).replace(/^\.\//, '')]; }
 'use strict';
-// Static game data for the LEANER-AMERICA experiment (Ben-approved candidate,
-// 2026-12-22). Forked from sim/src/data.js; differences are the cascade fixes
+// Static game data for the LEANER-AMERICA design (SHIPPED as
+// numbers-2.1.0 / leaner-0.11, 2026-12-23: the MERGED 20-territory map —
+// see the map note below). Ben-approved candidate, 2026-12-22. Forked from sim/src/data.js; differences are the cascade fixes
 // for cutting Trade/Endow and the Wharf:
 //   - Quakers: sole-wharf bonus -> migratePlus (move up to 8 people, each up
 //     to 3 territories) + freeDraft (dissenters sheltered free).
@@ -40,45 +41,41 @@ const CHURCH_BY_ID = Object.fromEntries(CHURCHES.map(c => [c.id, c]));
 const MINORITY_FAITHS = ['baptist', 'mennonite', 'presbyterian', 'methodist'];
 
 // -------------------------------------------------------------------- map
-// Ben-adopted historical layout (research/territory-layout-proposal.md).
-// Opening order: New England, Hudson Valley, Delaware Valley, Chesapeake,
-// Carolinas & Georgia (last in play, locked until R5). Refuges: Providence,
-// Long Island, Germantown, Maryland, Ebenezer (one per region, via trait).
+// V10 MERGED layout (research/territory-layout-merged.md, Ben ruling
+// 2026-12-23): Hudson Valley + Delaware Valley merge into the MIDDLE
+// COLONIES; 4 regions x 5 territories = 20. Opening order: New England,
+// Middle Colonies, Chesapeake, Carolinas & Georgia (last in play, locked
+// until R5). Refuges: Providence, Long Island, Maryland, Ebenezer.
+// Adjacency is doc section 4 verbatim (land + sea lanes + Savannah river
+// lane, union-encoded as before).
 const MAP_FULL = [
   { id: 'newengland', name: 'New England', territories: [
     { id: 'boston',     name: 'Boston',            traits: ['landing', 'harbor'],           adj: ['plymouth', 'providence', 'ctriver'] },
     { id: 'plymouth',   name: 'Plymouth',          traits: ['landing'],                     adj: ['boston', 'providence'] },
     { id: 'providence', name: 'Providence',        traits: ['landing', 'refuge'],           adj: ['boston', 'plymouth', 'ctriver', 'longisland'] },
-    { id: 'ctriver',    name: 'Connecticut River', traits: ['landing', 'river', 'fertile'], adj: ['boston', 'providence', 'newhaven', 'kingston'] },
-    { id: 'newhaven',   name: 'New Haven',         traits: ['landing'],                     adj: ['ctriver', 'kingston', 'longisland'] },
+    { id: 'ctriver',    name: 'Connecticut River', traits: ['landing', 'river', 'fertile'], adj: ['boston', 'providence', 'newhaven', 'hudsonvalley'] },
+    { id: 'newhaven',   name: 'New Haven',         traits: ['landing'],                     adj: ['ctriver', 'longisland'] },
   ]},
-  { id: 'hudson', name: 'Hudson Valley', territories: [
-    { id: 'newamsterdam', name: 'New Amsterdam',   traits: ['landing', 'harbor'],           adj: ['kingston', 'longisland', 'newjersey'] },
+  { id: 'middlecolonies', name: 'Middle Colonies', territories: [
+    { id: 'newamsterdam', name: 'New Amsterdam',   traits: ['landing', 'harbor'],           adj: ['longisland', 'hudsonvalley', 'philadelphia'] },
     { id: 'longisland',   name: 'Long Island',     traits: ['landing', 'refuge'],           adj: ['newamsterdam', 'providence', 'newhaven'] },
-    { id: 'kingston',     name: 'Kingston',        traits: ['landing', 'river', 'fertile'], adj: ['newamsterdam', 'albany', 'mohawk', 'ctriver', 'newhaven'] },
-    { id: 'albany',       name: 'Albany',          traits: ['landing', 'river'],            adj: ['kingston', 'mohawk'] },
-    { id: 'mohawk',       name: 'Mohawk Valley',   traits: [],                              adj: ['albany', 'kingston'] },
-  ]},
-  { id: 'delawarevalley', name: 'Delaware Valley', territories: [
-    { id: 'philadelphia', name: 'Philadelphia',    traits: ['landing', 'harbor'],           adj: ['germantown', 'delaware', 'newjersey', 'lancaster'] },
-    { id: 'germantown',   name: 'Germantown',      traits: ['refuge'],                      adj: ['philadelphia', 'lancaster'] },
-    { id: 'lancaster',    name: 'Lancaster',       traits: ['fertile'],                     adj: ['germantown', 'philadelphia', 'maryland'] },
-    { id: 'delaware',     name: 'Delaware',        traits: ['landing'],                     adj: ['philadelphia', 'easternshore', 'newjersey'] },
-    { id: 'newjersey',    name: 'New Jersey',      traits: ['landing'],                     adj: ['philadelphia', 'newamsterdam', 'delaware'] },
+    { id: 'hudsonvalley', name: 'Hudson Valley',   traits: ['landing', 'river', 'fertile'], adj: ['newamsterdam', 'ctriver'] },
+    { id: 'philadelphia', name: 'Philadelphia',    traits: ['landing', 'harbor'],           adj: ['newamsterdam', 'lancaster', 'easternshore'] },
+    { id: 'lancaster',    name: 'Lancaster',       traits: ['fertile'],                     adj: ['philadelphia', 'maryland', 'shenandoah'] },
   ]},
   { id: 'chesapeake', name: 'Chesapeake', territories: [
-    { id: 'jamestown',    name: 'Jamestown',       traits: ['landing'],                     adj: ['norfolk', 'maryland', 'shenandoah'] },
-    { id: 'norfolk',      name: 'Norfolk',         traits: ['landing', 'harbor'],           adj: ['jamestown', 'capefear', 'easternshore'] },
-    { id: 'maryland',     name: 'Maryland',         traits: ['landing', 'refuge'],           adj: ['jamestown', 'shenandoah', 'lancaster', 'easternshore'] },
-    { id: 'easternshore', name: 'Eastern Shore',   traits: ['landing'],                     adj: ['delaware', 'norfolk', 'maryland'] },
-    { id: 'shenandoah',   name: 'Shenandoah Valley', traits: ['fertile'],                   adj: ['jamestown', 'maryland', 'backcountry'] },
+    { id: 'jamestown',    name: 'Jamestown',       traits: ['landing'],                     adj: ['norfolk', 'maryland', 'shenandoah', 'easternshore'] },
+    { id: 'norfolk',      name: 'Norfolk',         traits: ['landing', 'harbor'],           adj: ['jamestown', 'capefear', 'easternshore', 'maryland'] },
+    { id: 'maryland',     name: 'Maryland',         traits: ['landing', 'refuge'],           adj: ['jamestown', 'shenandoah', 'lancaster', 'easternshore', 'norfolk'] },
+    { id: 'easternshore', name: 'Eastern Shore',   traits: ['landing'],                     adj: ['philadelphia', 'norfolk', 'maryland', 'jamestown'] },
+    { id: 'shenandoah',   name: 'Shenandoah Valley', traits: ['fertile'],                   adj: ['jamestown', 'maryland', 'lancaster', 'backcountry'] },
   ]},
   { id: 'carolinas', name: 'Carolinas & Georgia', territories: [
     { id: 'charleston',   name: 'Charleston',      traits: ['landing', 'harbor'],           adj: ['capefear', 'backcountry', 'ebenezer', 'savannah'] },
     { id: 'capefear',     name: 'Cape Fear',       traits: ['landing'],                     adj: ['charleston', 'backcountry', 'norfolk'] },
-    { id: 'savannah',     name: 'Savannah',        traits: ['landing'],                     adj: ['charleston', 'ebenezer'] },
+    { id: 'savannah',     name: 'Savannah',        traits: ['landing'],                     adj: ['charleston', 'ebenezer', 'backcountry'] },
     { id: 'ebenezer',     name: 'Ebenezer',        traits: ['landing', 'river', 'refuge'],  adj: ['savannah', 'charleston', 'backcountry'] },
-    { id: 'backcountry',  name: 'Backcountry',     traits: ['fertile'],                     adj: ['charleston', 'capefear', 'ebenezer', 'shenandoah'] },
+    { id: 'backcountry',  name: 'Backcountry',     traits: ['fertile'],                     adj: ['charleston', 'capefear', 'ebenezer', 'shenandoah', 'savannah'] },
   ]},
 ];
 const TERRITORIES = {};
@@ -90,7 +87,7 @@ for (const region of MAP_FULL) {
     REGION_TERRITORIES[region.id].push(t.id);
   }
 }
-const REGION_ORDER = ['newengland', 'hudson', 'delawarevalley', 'chesapeake', 'carolinas'];
+const REGION_ORDER = ['newengland', 'middlecolonies', 'chesapeake', 'carolinas'];
 const REGION_NAMES = Object.fromEntries(MAP_FULL.map(r => [r.id, r.name]));
 
 // ------------------------------------------------------------- tableau deck

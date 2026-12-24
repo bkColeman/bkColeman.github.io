@@ -67,7 +67,10 @@ function foodBill(game, p, cfg) {
   for (const t of Object.values(game.territories)) {
     const swedishTrim = (count) => p.churchId === 'swedish' ? count - Math.floor(count / 3) : count;
     if (t.claim === p.id) {
-      if (starving || !E.staffed(game, t, 'farm')) bill += swedishTrim(t.residents.length) * rate;
+      // V10: a cash-crop farm earns but does not feed — the bill stands.
+      // V11: a feeding farm covers only farmFeedLimit residents; the rest bill.
+      if (starving || !E.staffed(game, t, 'farm') || !E.farmFeedsTerritory(game, t)) bill += swedishTrim(t.residents.length) * rate;
+      else bill += swedishTrim(Math.max(0, t.residents.length - E.farmFeedLimit(game))) * rate;
     } else if (t.claim === null) {
       const mine = E.ownedIn(t, p.id);
       if (mine) bill += swedishTrim(mine) * rate;
@@ -147,7 +150,7 @@ function heuristic(P) {
       let harvestExpected = 0;
       for (const t of claimed) {
         if (E.staffed(game, t, 'farm')) {
-          harvestExpected += cfg.production.farmYield + (p.charter === 'company' ? (cfg.production.companyFarmBonus || 0) : 0);
+          harvestExpected += E.farmYieldFor(game, t) + (p.charter === 'company' ? (cfg.production.companyFarmBonus || 0) : 0); // V10 printed yield
         }
         const cov = E.covenantOf(game, t.region);
         if (cov && cov.policy === 'establishment' && cov.holder === p.id) {
@@ -299,16 +302,21 @@ function heuristic(P) {
         }
       }
       // 3) Farm first in claimed territories lacking one (essential).
+      // V10: with printed yields, farm the best land first.
       if (!usedActions.has('build')) {
-        for (const t of claimed) {
+        const farmOrder = (cfg.production && cfg.production.farmYieldByTerritory)
+          ? [...claimed].sort((a, b) => E.farmYieldFor(game, b) - E.farmYieldFor(game, a)) : claimed;
+        for (const t of farmOrder) {
           if (t.buildings.includes('farm')) continue;
           const cost = E.costs.buildCost(cfg, p, 'farm');
           if (canAfford(cost) && push({ action: 'build', kind: 'building', territory: t.id, building: 'farm' }, cost, { essential: true })) {
             // farm deletes this territory's food bill (unless Starving Time)
+            // V11: only up to farmFeedLimit residents' worth of bill.
             if (p.starvingRound !== game.round) {
               let billable = t.residents.length;
               if (p.churchId === 'swedish') billable -= Math.floor(billable / 3);
-              foodReserve = Math.max(0, foodReserve - billable * cfg.winter.feedingCostPerPerson);
+              const saved = Math.min(E.farmFeedLimit(game), billable);
+              foodReserve = Math.max(0, foodReserve - saved * cfg.winter.feedingCostPerPerson);
             }
           }
           break;
@@ -441,7 +449,16 @@ function heuristic(P) {
           // prefer Refuge, then presence territories (claim completion)
           const refuge = spots.find(id => D.TERRITORIES[id].traits.includes('refuge'));
           const presenceSpot = spots.find(id => E.ownedIn(game.territories[id], p.id) > 0);
-          return presenceSpot || refuge || game.rng.pick(spots);
+          if (presenceSpot) return presenceSpot;
+          // V10 bot adaptation (not a rule): when printed farm yields are
+          // configured, bots can SEE the number on the board and price it —
+          // land on the best farm land in the region (Refuge breaks ties).
+          if (game.cfg.production && game.cfg.production.farmYieldByTerritory) {
+            const bestYield = Math.max(...spots.map(id => E.farmYieldFor(game, game.territories[id])));
+            const best = spots.filter(id => E.farmYieldFor(game, game.territories[id]) === bestYield);
+            return best.includes(refuge) ? refuge : game.rng.pick(best);
+          }
+          return refuge || game.rng.pick(spots);
         }
       }
       return claimed.length ? claimed[0].id : null;

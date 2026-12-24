@@ -10,10 +10,10 @@ window.CCCModules['numbers'] = {
       "3": 0.3333333
     },
     "recruitBonusEnabled": false,
-    "recruitCostPerPerson": 2,
-    "separatistFundraisePenalty": 3,
     "recruitCapEra2Plus": 1,
-    "recruitCostEra2Plus": 1
+    "recruitCostEra2Plus": 1,
+    "recruitCostPerPerson": 2,
+    "separatistFundraisePenalty": 3
   },
   "buildings": {
     "anglicanChurchDiscount": 2,
@@ -27,6 +27,7 @@ window.CCCModules['numbers'] = {
     "universityCost": 12,
     "universityMinResidents": 4
   },
+  "candidate": "leaner-0.11",
   "charters": {
     "bonusTiers": {
       "tier1Rounds1to3": {
@@ -121,8 +122,37 @@ window.CCCModules['numbers'] = {
     "separatistFreePassage": 1
   },
   "production": {
+    "cashCropNoFeed": true,
+    "cashCropTerritories": [
+      "jamestown",
+      "maryland",
+      "charleston"
+    ],
     "companyFarmBonus": 0,
+    "farmFeedLimit": 4,
     "farmYield": 2,
+    "farmYieldByTerritory": {
+      "backcountry": 3,
+      "boston": 2,
+      "capefear": 3,
+      "charleston": 5,
+      "ctriver": 4,
+      "easternshore": 4,
+      "ebenezer": 4,
+      "hudsonvalley": 4,
+      "jamestown": 5,
+      "lancaster": 5,
+      "longisland": 4,
+      "maryland": 5,
+      "newamsterdam": 3,
+      "newhaven": 2,
+      "norfolk": 4,
+      "philadelphia": 4,
+      "plymouth": 3,
+      "providence": 3,
+      "savannah": 4,
+      "shenandoah": 5
+    },
     "swedishFarmBonus": 0,
     "taxResidentCap": 1,
     "tolerationHarvestBonus": 5,
@@ -134,16 +164,13 @@ window.CCCModules['numbers'] = {
     "controlWinterConversion": false,
     "covenantTiedOk": true,
     "establishmentHolderPressure": 0,
-    "universityControlPressureFactor": 0,
     "missionReachAdjacent": true,
-    "nativeSeedPerRegion": 1
+    "nativeSeedPerRegion": 1,
+    "regionCount": 4,
+    "territoryCap": 7,
+    "universityControlPressureFactor": 0
   },
   "rulesVersion": "leaner-america-1",
-  "twoPlayer": {
-    "passage": {
-      "firstVoyageMinPeople": 5
-    }
-  },
   "start": {
     "homeCapacity": 8,
     "homePeople": 2,
@@ -151,11 +178,16 @@ window.CCCModules['numbers'] = {
     "money": 4,
     "tableauSlots": 6
   },
-  "version": "numbers-2.0.0",
-  "candidate": "leaner-0.10",
+  "twoPlayer": {
+    "passage": {
+      "firstVoyageMinPeople": 5
+    }
+  },
+  "version": "numbers-2.1.0",
   "winter": {
     "catholicEstablishmentExtraPerClaimed": 0,
     "feedingCostPerPerson": 1,
     "starvingTimeMultiplier": 1
   }
-};
+}
+;
