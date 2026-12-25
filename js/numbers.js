@@ -27,7 +27,7 @@ window.CCCModules['numbers'] = {
     "universityCost": 12,
     "universityMinResidents": 4
   },
-  "candidate": "leaner-0.12",
+  "candidate": "leaner-0.13",
   "charters": {
     "bonusTiers": {
       "tier1Rounds1to3": {
@@ -124,6 +124,9 @@ window.CCCModules['numbers'] = {
       "sharePrice": 4
     }
   },
+  "lab18": {
+    "winterDeclare": true
+  },
   "passage": {
     "baseCrossingCapacity": 4,
     "capacityUpgradeCost": 5,
@@ -131,6 +134,7 @@ window.CCCModules['numbers'] = {
     "costPerPerson": 4,
     "firstVoyageAttrition": 0,
     "firstVoyageMinPeople": 4,
+    "maxCrossingCapacity": 7,
     "minorityPerFull": 10,
     "separatistFreePassage": 1
   },
@@ -196,7 +200,7 @@ window.CCCModules['numbers'] = {
       "firstVoyageMinPeople": 5
     }
   },
-  "version": "numbers-2.2.0",
+  "version": "numbers-2.2.1",
   "winter": {
     "catholicEstablishmentExtraPerClaimed": 0,
     "feedingCostPerPerson": 1,

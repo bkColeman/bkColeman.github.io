@@ -5,8 +5,8 @@ window.CCCModules['engine'] = (function () {
   function require(name) { return window.CCCModules[String(name).replace(/^\.\//, '')]; }
 'use strict';
 // ============================================================================
-// Church, Charter & Covenant — INTERACTIVE browser engine (numbers-2.2.0 /
-// leaner-0.12). Adapted from the simulator engine by converting the game
+// Church, Charter & Covenant — INTERACTIVE browser engine (numbers-2.2.1 /
+// leaner-0.13). Adapted from the simulator engine by converting the game
 // loop and every policy-calling function into generators: a human player's
 // decisions are yielded to the UI driver as {kind, playerId, args, game}
 // requests; a bot's decisions are answered synchronously by the same policy
@@ -175,6 +175,7 @@ function createGame({ cfg, seed, playerSpecs }) {
                            3: { rounds: 0, eligible: 0, reachable: 0, native: 0 } },
              firstLandingTerritory: {}, refugeFirstLandings: 0,
              capIntendedFull: 0, capTrimmedPeople: 0, capLandingFizzles: 0,
+             maxVoyagePeople: 0, // numbers-2.2.1: largest single expedition sailed
              capBlockedMigrate: 0, capBlockedDraft: 0, capPacketWaits: 0, capMinoritySkipped: 0,
              farmYieldIncome: 0, harvestIncome: 0, farmHarvestsByTier: {}, farmsBuiltByTerritory: {},
              feedingPaid: 0, feedingSavedByFarms: 0,
@@ -457,8 +458,14 @@ const discountFor = (p, target) => cardSum(p, 'discount', 'target', target);
 const actionBonusFor = (p, action) => cardSum(p, 'actionBonus', 'action', action);
 const harvestBonusFor = (p, building) => cardSum(p, 'harvestBonus', 'building', building);
 function crossingCapacity(game, p) {
-  return game.cfg.passage.baseCrossingCapacity + p.capacityBonus +
+  const raw = game.cfg.passage.baseCrossingCapacity + p.capacityBonus +
     p.tableau.reduce((n, c) => n + (c.effect.kind === 'capacity' ? c.effect.amount : 0), 0);
+  // numbers-2.2.1: hard ship maximum (Ben, 2026-12-25) — no boat carries
+  // more than passage.maxCrossingCapacity people, however the capacity
+  // was raised (Invest upgrades, tableau cards). The packet boat does
+  // not use this function and is unaffected.
+  const max = game.cfg.passage.maxCrossingCapacity;
+  return (max === null || max === undefined) ? raw : Math.min(raw, max);
 }
 
 // ------------------------------------------------------------------- costs
@@ -803,9 +810,17 @@ function executeAction(game, p, intent) {
         return true;
       }
       if (intent.mode === 'capacity') {
+        // numbers-2.2.1: the upgrade may not raise boat capacity above
+        // the hard max — at the max the option is unavailable; below
+        // it, the upgrade tops the boat up to the max and no further.
+        const maxCap = cfg.passage.maxCrossingCapacity;
+        const capped = maxCap !== null && maxCap !== undefined;
+        if (capped && crossingCapacity(game, p) >= maxCap) return false;
         if (p.money < cfg.passage.capacityUpgradeCost) return false;
         p.money -= cfg.passage.capacityUpgradeCost;
-        p.capacityBonus += cfg.passage.capacityUpgradeSize;
+        let inc = cfg.passage.capacityUpgradeSize;
+        if (capped) inc = Math.min(inc, maxCap - crossingCapacity(game, p));
+        p.capacityBonus += inc;
         return true;
       }
       const card = p.row[intent.rowIndex | 0];
@@ -1007,6 +1022,7 @@ function sailOnce(game, p, intent) {
   }
   const minPeople = game.cfg.passage.firstVoyageMinPeople || 0;
   if (firstExpedition && n < minPeople) { game.stats.fizzles++; if (n < (intent.people | 0)) game.stats.capLandingFizzles++; logLine(game, ptag(p) + "'s first expedition stayed home \u2014 only " + n + " of the " + minPeople + " people needed could sail."); return; } // expedition too small to sail
+  game.stats.maxVoyagePeople = Math.max(game.stats.maxVoyagePeople || 0, n); // numbers-2.2.1
   p.money -= totalCost(n);
   const pcCfg = game.cfg.preparedCrossing;
   if (firstExpedition && pcCfg && pcCfg.fullShipRate != null && n >= (pcCfg.fullShipMinPeople || 5)) {
@@ -1259,6 +1275,10 @@ function* phaseWinter(game) {
   winterCollapse(game);
   winterBanking(game);
   if (game.round === 4 || game.round === 11) yield* eraBreak(game);
+  // numbers-2.2.1: Winter declaration (V18 arm X1) — the third covenant
+  // decision point, on the post-conversion state. Runs BEFORE the
+  // logEnd anchor so its log lines fall inside the Winter report slice.
+  if (game.cfg.lab18 && game.cfg.lab18.winterDeclare) yield* covenantDecisionPoints(game);
   game.winterReport.logEnd = game.log.length;
 }
 
@@ -2079,6 +2099,13 @@ function checkInvariants(game) {
     if (!Number.isFinite(p.influence) || p.influence < 0) problems.push(`p${p.id} influence ${p.influence}`);
     if (p.home < 0 || p.home > cfg.start.homeCapacity) problems.push(`p${p.id} home ${p.home}`);
     if (Object.keys(p.covenants).length > 2) problems.push(`p${p.id} covenant tokens >2`);
+    // numbers-2.2.1: hard ship maximum — no player's boat capacity may
+    // ever exceed passage.maxCrossingCapacity (voyage loads are min'd
+    // against crossingCapacity in sailOnce, so this bounds every ship).
+    const maxCap = cfg.passage.maxCrossingCapacity;
+    if (maxCap !== null && maxCap !== undefined && crossingCapacity(game, p) > maxCap) {
+      problems.push(`p${p.id} crossing capacity ${crossingCapacity(game, p)} over max ${maxCap}`);
+    }
     if (p.tableau.length > cfg.start.tableauSlots) problems.push(`p${p.id} tableau overflow`);
   }
   for (const t of Object.values(game.territories)) {
