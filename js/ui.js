@@ -50,7 +50,7 @@ const PHASE_GUIDES = {
   charter: '<b>Phase 2 — Voyages.</b> Committed ships sail in player order and land the same round. The only decision here is signing your first charter.',
   boil: '<b>Phase 4 — Winter.</b> Obligations and feeding are automatic; then dissent pressure boils over and you choose the response. After Winter, read the Winter report below the board: who ate, who starved, who converted, and whose covenant fell.',
   draft: '<b>Phase 4 — Winter.</b> This Winter\'s exiles are drafted in turn, to be housed in a territory you claim. Sheltering your own faith (kin) grows your denomination; sheltering dissenters pays a Toleration holder at Harvest and game end.',
-  covenant: '<b>Covenant decision.</b> Covenants are set between phases the moment a player qualifies. They are never changed voluntarily — but they can fall in Winter if the holder loses the region.',
+  covenant: '<b>Covenant decision.</b> Covenants are set between phases the moment a player qualifies — including at the end of Winter, after conversions. They are never changed voluntarily — but they can fall in Winter if the holder loses the region.',
   end: '<b>Charter Review, 1750.</b> Track Influence plus endgame points decide it. A tie is a shared victory.',
 };
 
@@ -293,12 +293,12 @@ function referenceHTML() {
     ['Farm yields', `A staffed Farm pays its territory's printed yield at Harvest: ` +
       D.REGION_ORDER.map(rid => D.REGION_TERRITORIES[rid].map(tid => `${esc(D.TERRITORIES[tid].name)} £${(CFG.production.farmYieldByTerritory || {})[tid] ?? CFG.production.farmYield}` + ((CFG.production.cashCropTerritories || []).includes(tid) ? '*' : '')).join(' · ')).join(' &nbsp;|&nbsp; ') +
       `. <b>*Cash crop</b> (${(CFG.production.cashCropTerritories || []).map(tid => esc(D.TERRITORIES[tid].name)).join(', ')}): the farm earns its £5 but feeds <b>nobody</b> — tobacco and rice don't feed people. The grain £5s (Lancaster, Shenandoah) feed normally.`],
-    ['Europe actions', `Recruit: Era 1 £${A.recruitCostPerPerson}/person to Home (capacity ${CFG.start.homeCapacity}); from Era 2, at most ${A.recruitCapEra2Plus} person at £${A.recruitCostEra2Plus}. Fundraise +£${A.fundraiseBase} in Era 1, decaying to ⅔ then ⅓ in later eras (Separatists £${A.separatistFundraisePenalty} less). Invest: buy a card from your pool of ${CFG.start.marketPoolSize} distinct cards (dealt face-up at setup; the Granary, Tidewater Factor and Storehouse core cards are always in the pool; bought cards leave an empty slot and the pool never refills; tableau limit ${CFG.start.tableauSlots}), or +${P.capacityUpgradeSize} crossing capacity for £${P.capacityUpgradeCost}, or buy a <b>share</b> (below). Voyage: once per round, £${P.costPerPerson}/person, up to your crossing capacity (base ${P.baseCrossingCapacity}); target your own claimed territory or an unclaimed Landing territory in an unlocked region; your <b>first expedition</b> must land at least ${P.firstVoyageMinPeople} people (${CFG.twoPlayer.passage.firstVoyageMinPeople} in a 2-player game) or it fizzles. Mixed ships: every full ${P.minorityPerFull} people you bring across (packet boat included), a minority-faith settler comes ashore with them.`],
+    ['Europe actions', `Recruit: Era 1 £${A.recruitCostPerPerson}/person to Home (capacity ${CFG.start.homeCapacity}); from Era 2, at most ${A.recruitCapEra2Plus} person at £${A.recruitCostEra2Plus}. Fundraise +£${A.fundraiseBase} in Era 1, decaying to ⅔ then ⅓ in later eras (Separatists £${A.separatistFundraisePenalty} less). Invest: buy a card from your pool of ${CFG.start.marketPoolSize} distinct cards (dealt face-up at setup; the Granary, Tidewater Factor and Storehouse core cards are always in the pool; bought cards leave an empty slot and the pool never refills; tableau limit ${CFG.start.tableauSlots}), or +${P.capacityUpgradeSize} crossing capacity for £${P.capacityUpgradeCost} (boats max out at ${P.maxCrossingCapacity} people), or buy a <b>share</b> (below). Voyage: once per round, £${P.costPerPerson}/person, up to your crossing capacity (base ${P.baseCrossingCapacity}, hard max ${P.maxCrossingCapacity} — no ship carries more); target your own claimed territory or an unclaimed Landing territory in an unlocked region; your <b>first expedition</b> must land at least ${P.firstVoyageMinPeople} people (${CFG.twoPlayer.passage.firstVoyageMinPeople} in a 2-player game) or it fizzles. Mixed ships: every full ${P.minorityPerFull} people you bring across (packet boat included), a minority-faith settler comes ashore with them.`],
     ['Company shares', `Only <b>Company</b> ventures have shares — exactly <b>3</b> per venture, bought with the Invest action at £${SHARE_PRICE} each. <b>Founder shares:</b> while you are still in Europe, buy shares in your OWN future company (at most 1 per round). The first one <b>locks your charter to Company</b> — no choosing at sailing. At your first sailing, founder shares pay a ladder: 1 share +£6 landing purse · 2 shares a free Farm where you land · 3 shares passage at £2/person for that expedition. After landing, each founder share <b>waives 1/3</b> of your Company dividend (hold all 3 and no dividend is due). <b>The public market:</b> once a Company has sailed, its unheld shares can be bought by anyone (including its founder); a share held by another player pays <b>them</b> 1/3 of the dividend each Winter instead of the bank. A Company player may also <b>buy back</b> a share someone else holds (£${SHARE_PRICE} to the holder) to waive that slice again. Royal and Compact ventures have no shares.`],
     ['America actions', `Build (above). Mission: from your claimed territory with a staffed Church or University (in the Awakening, any claimed territory), convert eligible residents there or in an adjacent territory (sea lanes count; across region borders is fine) — strength 1, or 2 with a staffed University, +1 for Catholics. Eligible = not your faith and not a rival's own-faith adherent; natives and minorities qualify. A convert under your claim or in unclaimed territory becomes your person; under a rival/neutral claim only their faith changes. Govern: raise Control in your own claimed territory (to 1: £${CFG.govern.costToLevel['1']}, to 2: £${CFG.govern.costToLevel['2']} — ×${CFG.govern.noCovenantOrTolerationLevel2Multiplier} where the region has no covenant or a Toleration covenant — to 3: £${CFG.govern.costToLevel['3']}; Royal £${CFG.charters.royalGovernDiscount} less). Control caps at 2 unless an Establishment or Community covenant governs the region (then 3); Quakers cap at 2; Catholics cap at 1 inside another faith's Establishment. Migrate: move up to 6 of your own people (Quakers 8), each at most 2 territories (Quakers 3); the destination must not be claimed by a rival or neutral — people may pass through anything.`],
     ['Winter', `Feeding: the claim owner feeds <b>all</b> residents of a claimed territory at £${CFG.winter.feedingCostPerPerson}/person (a staffed Farm feeds the first ${CFG.production.farmFeedLimit} residents free — a cash-crop farm feeds none — except during your first Winter in America, your Starving winter, when farms don't feed free; the rate multiplier is ×${CFG.winter.starvingTimeMultiplier}). Swedish Lutherans: after farm feeding, a third of the remaining billable mouths eat free. In unclaimed territory you feed your own people; unowned minorities starve; natives feed themselves while their territory is unclaimed. Unpaid food costs people — minorities first. Pressure: a claimed territory at Control ≥1 gains pressure from its minority residents and Control each Winter, −1 with a staffed Church; at the boil-over threshold (3, or 4 for Anglicans / Community holders) you choose: Expel (free), Suppress (£${A.boilSuppressCost}), or Stand Down (Control −1). Toleration regions have no pressure and no boil-overs. Sheltering a drafted exile costs £${CFG.draft.kinCost} kin / £${CFG.draft.nonKinCost} non-kin (free for a Toleration holder). A seeded Native resident waits at each region's Refuge.`],
     ['Charters', `Company — ${esc(CHARTER_BLURBS.company)} Royal — ${esc(CHARTER_BLURBS.royal)} Compact — ${esc(CHARTER_BLURBS.compact)}`],
-    ['Covenants', `Set one when you hold ${CFG.covenant.minClaimed}+ claimed territories in a region with the claimed plurality (ties count), a Church in the region, and ${CFG.covenant.adherentFloor}+ adherents of your faith there — Compact waives the plurality and the Church and needs only ${CFG.compact.minClaimed} claimed territory and ${CFG.compact.adherentFloor}+ adherents. Choose Establishment, Congregational Community, or Toleration; at most 2 covenants per player. Never changed voluntarily; falls in Winter if you hold no claimed territory there, a rival holds 3+ territories at Control 3, or you lose the plurality to a rival holding the Largest Church.`],
+    ['Covenants', `Set one when you hold ${CFG.covenant.minClaimed}+ claimed territories in a region with the claimed plurality (ties count), a Church in the region, and ${CFG.covenant.adherentFloor}+ adherents of your faith there — Compact waives the plurality and the Church and needs only ${CFG.compact.minClaimed} claimed territory and ${CFG.compact.adherentFloor}+ adherents. Choose Establishment, Congregational Community, or Toleration; at most 2 covenants per player. Never changed voluntarily; falls in Winter if you hold no claimed territory there, a rival holds 3+ territories at Control 3, or you lose the plurality to a rival holding the Largest Church. <b>Covenants are also declared at Winter, after conversions</b> — a covenant your Winter conversions complete is offered before anyone can answer it next round.`],
   ];
   return `<details class="help"><summary>How to score / what things do</summary>` +
     rows.map(([k, v]) => `<p><b>${k}.</b> ${v}</p>`).join('') + `</details>`;
@@ -515,7 +515,7 @@ function playerHTML(game, p) {
     <h3><span class="dot" style="background:${SEAT_COLORS[p.id]}"></span>${esc(ptag(p))} <span class="small">— ${who}</span></h3>
     <div class="small">${esc(CHURCH_BLURBS[p.churchId])}</div>
     <div class="kv"><span><b>£${p.money}</b></span><span>Influence <b>${p.influence}</b></span>
-      <span>Home: ${p.home}/${CFG.start.homeCapacity} people</span><span>Crossing capacity: ${E.crossingCapacity(game, p)}</span>
+      <span>Home: ${p.home}/${CFG.start.homeCapacity} people</span><span>Crossing capacity: ${E.crossingCapacity(game, p)} (max ${CFG.passage.maxCrossingCapacity})</span>
       <span>${actionsSummary(p, game)}</span></div>
     <div class="kv"><span>Charter: ${p.charter ? `<b>${p.charter}</b>${p.royalChurchCredit ? ' (free Church still available)' : ''}` : p.charterLocked ? '<b>locked: Company</b> (founder shares) — signs when your first ship sails' : '<i>not signed yet</i>'}</span>
       <span>Covenants: ${esc(covs)}</span></div>
@@ -922,8 +922,10 @@ function projInvestCost(p, card) {
   return Math.max(0, c);
 }
 function projCrossingCapacity(p) {
-  return CFG.passage.baseCrossingCapacity + p.capacityBonus + S.plan.projCapacityBonus +
+  const raw = CFG.passage.baseCrossingCapacity + p.capacityBonus + S.plan.projCapacityBonus +
     S.plan.projTableau.reduce((n, c) => n + (c.effect.kind === 'capacity' ? c.effect.amount : 0), 0);
+  const max = CFG.passage.maxCrossingCapacity; // numbers-2.2.1 hard ship maximum
+  return (max === null || max === undefined) ? raw : Math.min(raw, max);
 }
 // Passage priced on the PROJECTED state: the engine's passageTotal reads
 // the player's live tableau (Tidewater Factor) and venture shares (the
@@ -981,7 +983,7 @@ function applyToProjection(intent, p) {
     }
     case 'fundraise': pl.projMoney += fundraiseYield(p); break;
     case 'invest': {
-      if (intent.mode === 'capacity') { pl.projMoney -= CFG.passage.capacityUpgradeCost; pl.projCapacityBonus += CFG.passage.capacityUpgradeSize; break; }
+      if (intent.mode === 'capacity') { pl.projMoney -= CFG.passage.capacityUpgradeCost; const maxC = CFG.passage.maxCrossingCapacity; let inc = CFG.passage.capacityUpgradeSize; if (maxC !== null && maxC !== undefined) inc = Math.min(inc, Math.max(0, maxC - projCrossingCapacity(p))); pl.projCapacityBonus += inc; break; }
       if (intent.mode === 'founderShare') {
         const slots = pl.projShares[p.id];
         const slot = slots.indexOf(null);
@@ -1085,7 +1087,7 @@ function describeIntent(it) {
     case 'recruit': return `Recruit ${it.count} people`;
     case 'fundraise': return 'Fundraise';
     case 'invest':
-      if (it.mode === 'capacity') return 'Invest: +2 crossing capacity';
+      if (it.mode === 'capacity') return `Invest: +${CFG.passage.capacityUpgradeSize} crossing capacity`;
       if (it.mode === 'founderShare') return 'Invest: buy a founder share in your own future company';
       if (it.mode === 'shareBuyback') return 'Invest: buy back a share of your own company';
       if (it.mode === 'shareBuy') return it.target === S.plan.playerId ? 'Invest: buy an unissued share of your own company (waives that dividend slice)' : `Invest: buy a share in ${ptag(S.game.players[it.target])}'s company`;
@@ -1171,7 +1173,11 @@ function formHTML(form, game, p) {
         h += `<div class="row"><button ${pl.projMoney >= cost && pl.projTableau.length < CFG.start.tableauSlots ? '' : 'disabled'} onclick="addIntent({action:'invest', rowIndex:${i}})">Buy: ${esc(c.name)} — £${cost}</button> <span class="small">${esc(cardText(c))}</span></div>`;
       });
       if (!pl.projRow.length) h += `<div class="small">Your card pool is exhausted — the other Invest options remain.</div>`;
-      h += `<div class="row"><button ${pl.projMoney >= CFG.passage.capacityUpgradeCost ? '' : 'disabled'} onclick="addIntent({action:'invest', mode:'capacity'})">Expand crossing capacity +${CFG.passage.capacityUpgradeSize} — £${CFG.passage.capacityUpgradeCost}</button></div>`;
+      const capNow = projCrossingCapacity(p);
+      const capMaxed = CFG.passage.maxCrossingCapacity !== null && CFG.passage.maxCrossingCapacity !== undefined && capNow >= CFG.passage.maxCrossingCapacity;
+      h += capMaxed
+        ? `<div class="row"><button disabled>Expand crossing capacity — already at the ship maximum of ${CFG.passage.maxCrossingCapacity}</button></div>`
+        : `<div class="row"><button ${pl.projMoney >= CFG.passage.capacityUpgradeCost ? '' : 'disabled'} onclick="addIntent({action:'invest', mode:'capacity'})">Expand crossing capacity +${CFG.passage.capacityUpgradeSize} — £${CFG.passage.capacityUpgradeCost} (boats max out at ${CFG.passage.maxCrossingCapacity})</button></div>`;
       // --- unified shares (Playtest-6) ---
       if (!p.hasLanded && !p.firstVoyageDone) {
         const fc = projFounderCount(p);
